@@ -2,7 +2,7 @@
 
 Detects every face in a photo, video or webcam frame, recognizes the people you enrolled, labels everyone else as **Unknown**, and logs each sighting to CSV. It runs on CPU with OpenCV alone, so there is no dlib, no cloud service and no GPU to set up.
 
-**Live app:** RENDER_URL · **Recorded replay (no server):** PAGES_URL
+**Live app:** RENDER_URL · **Recorded replay (no server):** https://face-recognition-demo-12l.pages.dev
 
 ![Recognition view](docs/screenshots/ui_lumen_photos.jpg)
 
