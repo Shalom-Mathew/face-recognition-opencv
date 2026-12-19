@@ -1,0 +1,29 @@
+# Theme "Lumen" (face recognition): soft light surface, one violet accent, coral only for "Unknown".
+# Token reference: THEME.md
+[theme]
+base = "light"
+primaryColor = "#6D4AFF"
+backgroundColor = "#F7F6FB"
+secondaryBackgroundColor = "#EEEBF7"
+textColor = "#1F1B2E"
+linkColor = "#5535E0"
+borderColor = "#E2DEEE"
+font = "sans-serif"
+headingFontWeights = [750, 650, 600]
+baseRadius = "12px"
+showWidgetBorder = true
+blueColor = "#6D4AFF"
+violetColor = "#6D4AFF"
+greenColor = "#2E9E7A"
+redColor = "#E4572E"
+orangeColor = "#E4572E"
+yellowColor = "#B7791F"
+chartCategoricalColors = ["#6D4AFF", "#E4572E", "#A995FF", "#2E9E7A", "#4B3A99", "#F2A48C", "#8E88A3"]
+chartSequentialColors = ["#F4F1FF", "#E3DCFF", "#CBBEFF", "#B19EFF", "#977DFF", "#7E5DFF", "#6D4AFF", "#5838D9", "#4429B0", "#311C86"]
+
+[theme.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F1FF"
+
+[browser]
+gatherUsageStats = false

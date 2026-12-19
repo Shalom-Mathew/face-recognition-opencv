@@ -1,0 +1,385 @@
+"""Streamlit demo: multi-face detection + recognition with CSV logging (pure OpenCV).
+
+    venv\\Scripts\\streamlit.exe run app.py
+"""
+from __future__ import annotations
+
+import io
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+import altair as alt
+import cv2
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from face_engine import CSV_FIELDS, UNKNOWN, CsvLogger, FaceDB, FaceEngine, annotate
+
+ROOT = Path(__file__).resolve().parent
+TRAIN, TEST = ROOT / "sample_data" / "train", ROOT / "sample_data" / "test"
+LOG_PATH = ROOT / "logs" / "faces_log.csv"
+STAGES = ["detect_ms", "embed_ms", "match_ms"]
+
+st.set_page_config(page_title="Face recognition · OpenCV", page_icon=":material/face:", layout="wide")
+
+def apply_theme():
+    """Theme "Lumen": tokens live in .streamlit/config.toml, documented in THEME.md.
+    CSS here only adds what config can't: a hero header and accent-tinted metric cards."""
+    st.markdown("""<style>
+    [data-testid='stHeader'] {background: transparent;}
+    .lumen-hero {padding: 1.1rem 1.4rem; border-radius: 16px; margin-bottom: .6rem;
+                 background: linear-gradient(135deg, #6D4AFF 0%, #8F74FF 100%); color: #FFFFFF;}
+    .lumen-hero h1 {color: #FFFFFF; margin: 0; padding: 0; font-size: 2rem;}
+    .lumen-hero p {margin: .25rem 0 0 0; opacity: .9;}
+    [data-testid='stMetric'] {background: #FFFFFF; border: 1px solid #E2DEEE; border-radius: 12px;
+                              padding: .6rem .8rem;}
+    [data-testid='stMetricValue'] {color: #4429B0;}
+    </style>""", unsafe_allow_html=True)
+
+
+apply_theme()
+
+
+
+# ---------------------------------------------------------------- state ----
+@st.cache_resource(show_spinner="Loading YuNet + SFace models…")
+def load_engine() -> FaceEngine:
+    return FaceEngine(db=FaceDB(ROOT / "demo_faces.npz"))
+
+
+engine = load_engine()
+ss = st.session_state
+ss.setdefault("db", FaceDB(Path(tempfile.gettempdir()) / "face_demo_session.npz"))
+ss.setdefault("gallery", {})          # name -> list of aligned 112x112 crops
+ss.setdefault("log", [])              # dict rows (CSV_FIELDS + latency_ms)
+ss.setdefault("perf", [])             # per-image timings
+engine.db = ss.db
+
+
+def decode(file) -> np.ndarray:
+    return cv2.imdecode(np.frombuffer(file.getvalue(), np.uint8), cv2.IMREAD_COLOR)
+
+
+def enroll(name: str, img: np.ndarray) -> bool:
+    ok = engine.enroll(name, img)
+    if ok:
+        ss.gallery.setdefault(name, []).append(engine.last_enrolled_crop)
+    return ok
+
+
+def run_recognition(img: np.ndarray, source: str, frame: int = 0, ts: str | None = None):
+    t0 = time.perf_counter()
+    res = engine.recognize(img)
+    total = (time.perf_counter() - t0) * 1e3
+    tim = dict(engine.last_timings, total_ms=total, source=source, frame=frame,
+               pixels=img.shape[0] * img.shape[1])
+    ss.perf.append(tim)
+    ts = ts or datetime.now().isoformat(timespec="seconds")
+    for i, r in enumerate(res):
+        x, y, w, h = r.box
+        ss.log.append(dict(timestamp=ts, source=source, frame=frame, face_idx=i, name=r.name,
+                           similarity=r.similarity, det_score=round(r.det_score, 4),
+                           x=x, y=y, w=w, h=h, latency_ms=round(total, 1)))
+    if res:
+        logger = CsvLogger(LOG_PATH)
+        logger.log(source, res, frame=frame, timestamp=ts)
+        logger.close()
+    return res, tim
+
+
+def timing_chart(tim: dict):
+    df = pd.DataFrame({"stage": ["detect (YuNet)", "embed (SFace)", "match (cosine)"],
+                       "ms": [tim[s] for s in STAGES]})
+    base = alt.Chart(df).encode(y=alt.Y("stage:N", title=None, sort=None, axis=alt.Axis(labelOverlap=False, labelLimit=140)),
+                                x=alt.X("ms:Q", title="milliseconds per stage"))
+    return (base.mark_bar(color="#6D4AFF", cornerRadiusEnd=4)
+            + base.mark_text(align="left", dx=4).encode(text=alt.Text("ms:Q", format=".1f"))
+            ).encode(tooltip=["stage", alt.Tooltip("ms:Q", format=".1f")]).properties(height=130, padding={"right": 30})
+
+
+def face_table(res) -> pd.DataFrame:
+    rows = []
+    for i, r in enumerate(res):
+        rows.append({"#": i, "name": r.name, "similarity": r.similarity,
+                     "detector score": round(r.det_score, 3),
+                     "runner-ups": ", ".join(f"{n} {s:.2f}" for n, s in (r.candidates or [])[1:]),
+                     "box (x,y,w,h)": str(r.box)})
+    return pd.DataFrame(rows)
+
+
+def show_result(img, res, tim, caption):
+    known = sum(r.name != UNKNOWN for r in res)
+    m = st.columns(4)
+    m[0].metric("Faces", len(res))
+    m[1].metric("Recognized", known)
+    m[2].metric("Unknown", len(res) - known)
+    m[3].metric("Latency", f"{tim['total_ms']:.0f} ms")
+    c1, c2 = st.columns([3, 2])
+    c1.image(annotate(img, res), channels="BGR", caption=caption, width="stretch")
+    c1.caption("Violet solid box = recognized · coral dashed box = Unknown")
+    with c2:
+        st.altair_chart(timing_chart(tim), use_container_width=True)
+        if res:
+            st.dataframe(face_table(res), hide_index=True, width="stretch")
+            crops = [r.crop for r in res if r.crop is not None]
+            st.image([cv2.cvtColor(c, cv2.COLOR_BGR2RGB) for c in crops], width=72,
+                     caption=[r.name for r in res])
+        else:
+            st.info("No faces found.")
+
+
+# -------------------------------------------------------------- sidebar ----
+with st.sidebar:
+    st.header("Settings")
+    det_t = st.slider("Detection confidence", 0.3, 0.99, 0.80, 0.01,
+                      help="YuNet score threshold: lower finds smaller / blurrier faces, more false positives")
+    match_t = st.slider("Match threshold (cosine)", 0.20, 0.80, 0.363, 0.005,
+                        help="SFace authors recommend 0.363. Higher = stricter, more 'Unknown'")
+    engine.set_thresholds(det_t, match_t)
+    st.divider()
+    st.subheader("Face database")
+    people = ss.db.people()
+    st.write(f"**{len(people)}** people · **{len(ss.db.names)}** embeddings")
+    if people:
+        st.caption(", ".join(f"{k} ({v})" for k, v in people.items()))
+    b1, b2 = st.columns(2)
+    if b1.button("Load samples", width="stretch", help="Enroll 5 people from sample_data/train"):
+        with st.spinner("Enrolling…"):
+            for d in sorted(TRAIN.iterdir()):
+                if d.name in ss.db.people():           # already loaded
+                    continue
+                for p in sorted(d.iterdir()):
+                    enroll(d.name, cv2.imread(str(p)))
+        st.rerun()
+    if b2.button("Clear", width="stretch"):
+        ss.db.names, ss.db.feats = [], np.zeros((0, 128), np.float32)
+        ss.gallery = {}
+        st.rerun()
+    st.divider()
+    if ss.perf:
+        perf = pd.DataFrame(ss.perf)
+        st.subheader("Session")
+        st.write(f"{len(perf)} frames/images · {len(ss.log)} faces logged")
+        st.write(f"median latency **{perf.total_ms.median():.0f} ms**")
+    st.caption("Pipeline: YuNet detector → 5-point alignment → SFace 128-d embedding → "
+               "cosine similarity vs enrolled faces. Pure OpenCV 4.12 on CPU, no cloud.")
+
+st.markdown("<div class='lumen-hero'><h1>Multi-face detection &amp; recognition</h1>"
+            "<p>OpenCV YuNet + SFace · local face database · every face written to a CSV log</p></div>",
+            unsafe_allow_html=True)
+
+VIEWS = ["① Enroll", "② Photos", "③ Video", "④ Webcam", "⑤ CSV log", "⑥ Performance"]
+view = st.radio("View", VIEWS, horizontal=True, key="view", label_visibility="collapsed")
+st.divider()
+
+# --------------------------------------------------------------- enroll ----
+if view == VIEWS[0]:
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        st.subheader("Add a person")
+        name = st.text_input("Name", placeholder="e.g. your name")
+        files = st.file_uploader("Photos of that person (1–5)", type=["jpg", "jpeg", "png", "webp"],
+                                 accept_multiple_files=True, key="enroll_up")
+        if st.button("Enroll", type="primary", disabled=not (name and files)):
+            ok = sum(enroll(name.strip(), decode(f)) for f in files)
+            (st.success if ok else st.error)(f"Enrolled {ok}/{len(files)} photo(s) for {name}")
+            if ok < len(files):
+                st.caption("Photos with no detectable face were skipped.")
+        st.caption("Tip: use **Load samples** in the sidebar for 5 ready-made people.")
+    with c2:
+        st.subheader("Enrolled faces (aligned crops the model sees)")
+        if not ss.gallery:
+            st.info("Database is empty.")
+        for person, crops in ss.gallery.items():
+            st.image([cv2.cvtColor(c, cv2.COLOR_BGR2RGB) for c in crops], width=80,
+                     caption=[person] * len(crops))
+        if len(ss.db.people()) >= 2:
+            st.subheader("How separable are they?")
+            names = list(ss.db.people())
+            f = ss.db.feats
+            idx = {n: [i for i, m in enumerate(ss.db.names) if m == n] for n in names}
+            rows = []
+            for a in names:
+                for b in names:
+                    sims = f[idx[a]] @ f[idx[b]].T
+                    if a == b:
+                        if len(idx[a]) < 2:
+                            continue                   # one photo: no same-person pair to compare
+                        sims = sims[~np.eye(len(idx[a]), dtype=bool)]
+                    rows.append({"a": a, "b": b, "sim": float(np.mean(sims))})
+            hm = pd.DataFrame(rows)
+            base = alt.Chart(hm).encode(x=alt.X("a:N", title=None), y=alt.Y("b:N", title=None))
+            st.altair_chart(
+                base.mark_rect().encode(color=alt.Color("sim:Q", scale=alt.Scale(scheme="purples", domain=[-0.1, 1]),
+                                                        title="cosine"), tooltip=["a", "b", alt.Tooltip("sim", format=".2f")])
+                + base.mark_text(fontSize=12).encode(text=alt.Text("sim:Q", format=".2f"),
+                                                     color=alt.condition("datum.sim > 0.5", alt.value("black"),
+                                                                         alt.value("white"))),
+                use_container_width=True)
+            st.caption(f"Mean cosine similarity between enrolled embeddings. Diagonal = same person "
+                       f"(different photos), off-diagonal = different people. Match threshold is {match_t:.3f}.")
+
+# --------------------------------------------------------------- photos ----
+if view == VIEWS[1]:
+    if not ss.db.names:
+        st.warning("Database is empty, so every face will be 'Unknown'. Click **Load samples** in the sidebar.")
+    src = st.radio("Source", ["Sample test photos", "Upload"], horizontal=True)
+    if src == "Upload":
+        ups = st.file_uploader("Photos", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True)
+        items = [(u.name, decode(u)) for u in ups or []]
+    else:
+        picks = st.multiselect("Photos", sorted(p.name for p in TEST.iterdir()),
+                               default=["obama_and_biden.jpg", "kit_with_rose.jpg"])
+        items = [(p, cv2.imread(str(TEST / p))) for p in picks]
+    if items and st.button("Run recognition", type="primary"):
+        t0 = time.perf_counter()
+        outs = [(n, img, *run_recognition(img, n)) for n, img in items]
+        wall = time.perf_counter() - t0
+        nf = sum(len(o[2]) for o in outs)
+        st.success(f"{len(outs)} photo(s), {nf} face(s) in {wall * 1e3:.0f} ms "
+                   f"→ {len(outs) / wall:.1f} photos/s, {nf / wall:.1f} faces/s")
+        for n, img, res, tim in outs:
+            show_result(img, res, tim, f"{n} · {img.shape[1]}×{img.shape[0]}")
+            st.divider()
+
+# ---------------------------------------------------------------- video ----
+def sample_clip(path: Path) -> Path:
+    """Slideshow clip from the test photos, with blank gaps (10 fps)."""
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (960, 540))
+    for p in sorted(TEST.iterdir()):
+        img = cv2.imread(str(p))
+        s = min(960 / img.shape[1], 540 / img.shape[0])
+        r = cv2.resize(img, (int(img.shape[1] * s), int(img.shape[0] * s)))
+        canvas = np.zeros((540, 960, 3), np.uint8)
+        y, x = (540 - r.shape[0]) // 2, (960 - r.shape[1]) // 2
+        canvas[y:y + r.shape[0], x:x + r.shape[1]] = r
+        for _ in range(20):
+            w.write(canvas)
+        for _ in range(5):
+            w.write(np.zeros_like(canvas))
+    w.release()
+    return path
+
+
+if view == VIEWS[2]:
+    vs = st.radio("Video", ["Sample clip (slideshow of test photos)", "Upload"], horizontal=True)
+    vpath = None
+    if vs == "Upload":
+        up = st.file_uploader("Video file", type=["mp4", "avi", "mov", "mkv", "webm"])
+        if up:
+            vpath = Path(tempfile.gettempdir()) / f"face_demo_{up.name}"
+            vpath.write_bytes(up.getvalue())
+    else:
+        vpath = Path(tempfile.gettempdir()) / "face_demo_sample.avi"
+        if not vpath.exists():
+            sample_clip(vpath)
+    every = st.slider("Process every Nth frame", 1, 15, 5,
+                      help="Skipping frames trades temporal resolution for speed")
+    if vpath and st.button("Process video", type="primary"):
+        cap = cv2.VideoCapture(str(vpath))
+        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+        bar, live, stats = st.progress(0.0), st.empty(), st.empty()
+        rows, lat, idx, t0 = [], [], 0, time.perf_counter()
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if idx % every == 0:
+                res, tim = run_recognition(frame, vpath.name, idx, f"t={idx / fps:.2f}s")
+                lat.append(tim["total_ms"])
+                rows += [{"t": idx / fps, "frame": idx, "name": r.name, "similarity": r.similarity} for r in res]
+                if len(lat) % 3 == 1:
+                    live.image(annotate(frame, res), channels="BGR", width=640)
+                    el = time.perf_counter() - t0
+                    stats.caption(f"frame {idx}/{n} · {len(lat) / el:.1f} processed fps · "
+                                  f"{np.median(lat):.0f} ms/frame")
+            idx += 1
+            bar.progress(min(idx / n, 1.0))
+        cap.release()
+        wall = time.perf_counter() - t0
+        m = st.columns(4)
+        m[0].metric("Video length", f"{idx / fps:.1f} s")
+        m[1].metric("Processing time", f"{wall:.1f} s", f"{(idx / fps) / wall:.1f}× real time")
+        m[2].metric("Frames analysed", f"{len(lat)} / {idx}")
+        m[3].metric("Median latency", f"{np.median(lat):.0f} ms" if lat else "–")
+        if rows:
+            df = pd.DataFrame(rows)
+            st.subheader("Who appears when")
+            st.altair_chart(alt.Chart(df).mark_tick(thickness=4, size=22).encode(
+                x=alt.X("t:Q", title="video time (s)"), y=alt.Y("name:N", title=None),
+                tooltip=["name", "frame", alt.Tooltip("t", format=".2f"), "similarity"]),
+                use_container_width=True)
+            summ = df.groupby("name").agg(first_seen_s=("t", "min"), last_seen_s=("t", "max"),
+                                          detections=("t", "size"), mean_similarity=("similarity", "mean"))
+            st.dataframe(summ.round(2), width="stretch")
+        else:
+            st.info("No faces found in the video.")
+
+# --------------------------------------------------------------- webcam ----
+if view == VIEWS[3]:
+    st.caption("Takes a snapshot in the browser; nothing leaves this machine.")
+    shot = st.camera_input("Snapshot") if st.toggle("Turn on camera") else None
+    if shot is not None:
+        img = decode(shot)
+        res, tim = run_recognition(img, "webcam")
+        show_result(img, res, tim, "webcam snapshot")
+        nm = st.text_input("Not recognized? Enroll the largest face as:")
+        if nm and st.button("Enroll from snapshot"):
+            st.success("Enrolled") if enroll(nm.strip(), img) else st.error("No face found")
+
+# ------------------------------------------------------------------ log ----
+if view == VIEWS[4]:
+    st.subheader("Recognition log (this session)")
+    if ss.log:
+        log = pd.DataFrame(ss.log)
+        c = st.columns(4)
+        c[0].metric("Faces logged", len(log))
+        c[1].metric("Recognized", int((log.name != UNKNOWN).sum()))
+        c[2].metric("Unknown", int((log.name == UNKNOWN).sum()))
+        c[3].metric("Distinct people", log.loc[log.name != UNKNOWN, "name"].nunique())
+        st.dataframe(log, hide_index=True, width="stretch", height=360)
+        st.download_button("Download CSV", log.to_csv(index=False).encode(), "faces_log.csv", "text/csv")
+    else:
+        st.info("Nothing logged yet.")
+    st.caption(f"Every face is also appended to `{LOG_PATH.relative_to(ROOT)}` on disk "
+               f"(columns: {', '.join(CSV_FIELDS)}).")
+
+# ---------------------------------------------------------- performance ----
+if view == VIEWS[5]:
+    st.subheader("Where the time goes")
+    if ss.perf:
+        perf = pd.DataFrame(ss.perf)
+        agg = perf[STAGES + ["total_ms"]].describe(percentiles=[0.5, 0.95]).T[["count", "50%", "95%", "max"]]
+        st.dataframe(agg.rename(columns={"50%": "p50 ms", "95%": "p95 ms", "max": "max ms"}).round(1),
+                     width="stretch")
+        st.altair_chart(alt.Chart(perf.reset_index()).mark_point(filled=True).encode(
+            x=alt.X("faces:Q", title="faces in image"), y=alt.Y("total_ms:Q", title="latency (ms)"),
+            tooltip=["source", "faces", alt.Tooltip("total_ms", format=".1f")]),
+            use_container_width=True)
+        st.caption("Detection cost depends on image size; embedding cost grows with the number of faces.")
+    st.subheader("Benchmark: input resolution vs speed")
+    st.caption("Runs the same photo 10× at each detector resolution cap (CPU).")
+    if st.button("Run benchmark"):
+        img = cv2.imread(str(TEST / "obama_and_biden.jpg"))
+        out, keep = [], engine.max_side
+        for side in (480, 640, 960, 1280, 2000):
+            engine.max_side = side
+            engine.recognize(img)                      # warm-up
+            ts = []
+            for _ in range(10):
+                t0 = time.perf_counter()
+                res = engine.recognize(img)
+                ts.append((time.perf_counter() - t0) * 1e3)
+            out.append({"max side px": side, "median ms": np.median(ts), "photos/s": 1e3 / np.median(ts),
+                        "faces found": len(res), "recognized": sum(r.name != UNKNOWN for r in res)})
+        engine.max_side = keep
+        bdf = pd.DataFrame(out)
+        st.dataframe(bdf.round(1), hide_index=True, width="stretch")
+        st.altair_chart(alt.Chart(bdf).mark_line(point=True).encode(
+            x=alt.X("max side px:Q"), y=alt.Y("median ms:Q"),
+            tooltip=list(bdf.columns)), use_container_width=True)
+        st.caption(f"Source photo is {img.shape[1]}×{img.shape[0]}. The app uses a 1280 px cap by default.")

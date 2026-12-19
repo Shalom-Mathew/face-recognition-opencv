@@ -1,0 +1,8 @@
+# demo app (app.py) + backend (face_engine.py, face_cli.py)
+streamlit==1.50.0
+opencv-python-headless==4.12.0.88
+numpy==2.2.6
+pandas==2.3.3
+
+# only for the old app_firebase_legacy.py
+# streamlit-webrtc firebase-admin av requests
