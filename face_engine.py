@@ -203,27 +203,27 @@ def _dashed_rect(img, p1, p2, color, thick, dash=12):
 
 
 def annotate(img: np.ndarray, results: list[FaceResult]) -> np.ndarray:
-    """Overlay: recognized = solid violet box + violet label; Unknown = dashed coral box +
-    coral label. Solid vs dashed keeps the two distinguishable without colour."""
+    """Monochrome overlay that reads on any photo: every box is white over a black halo.
+    Recognized = solid box, white label with black text; Unknown = dashed box, black label
+    with white text and a "?" marker. Shape and label carry the meaning, not colour."""
     out = img.copy()
     thick = max(2, round(max(img.shape[:2]) / 500))
     white, black = (255, 255, 255), (0, 0, 0)
-    violet, coral = (255, 74, 109), (46, 87, 228)        # BGR of #6D4AFF / #E4572E
     for r in results:
         x, y, w, h = r.box
         known = r.name != UNKNOWN
         if known:
             cv2.rectangle(out, (x, y), (x + w, y + h), black, thick + 2)
-            cv2.rectangle(out, (x, y), (x + w, y + h), violet, thick)
+            cv2.rectangle(out, (x, y), (x + w, y + h), white, thick)
         else:
             _dashed_rect(out, (x, y), (x + w, y + h), black, thick + 2)
-            _dashed_rect(out, (x, y), (x + w, y + h), coral, thick)
-        label = f"{r.name} {r.similarity:.2f}"
+            _dashed_rect(out, (x, y), (x + w, y + h), white, thick)
+        label = f"{r.name} {r.similarity:.2f}" if known else f"? {r.name} {r.similarity:.2f}"
         fs = 0.5 * thick
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fs, thick)
         lx = max(0, min(x, out.shape[1] - tw - 6))      # keep label inside the image
         ly = max(th + 8, y)
-        bg, fg = (violet, white) if known else (coral, white)
+        bg, fg = (white, black) if known else (black, white)
         cv2.rectangle(out, (lx, ly - th - 8), (lx + tw + 6, ly), bg, -1)
         cv2.rectangle(out, (lx, ly - th - 8), (lx + tw + 6, ly), fg, 1)
         cv2.putText(out, label, (lx + 3, ly - 5), cv2.FONT_HERSHEY_SIMPLEX, fs, fg, thick)

@@ -30,17 +30,18 @@ STAGES = ["detect_ms", "embed_ms", "match_ms"]
 st.set_page_config(page_title="Face recognition · OpenCV", page_icon=":material/face:", layout="wide")
 
 def apply_theme():
-    """Theme "Lumen": tokens live in .streamlit/config.toml, documented in THEME.md.
-    CSS here only adds what config can't: a hero header and accent-tinted metric cards."""
+    """Monochrome theme: tokens (dark default, light switch in the app menu) live in
+    .streamlit/config.toml, documented in THEME.md. CSS here only adds a hero header and
+    outlined metric cards; it uses currentColor so it follows whichever theme is active."""
     st.markdown("""<style>
     [data-testid='stHeader'] {background: transparent;}
-    .lumen-hero {padding: 1.1rem 1.4rem; border-radius: 16px; margin-bottom: .6rem;
-                 background: linear-gradient(135deg, #6D4AFF 0%, #8F74FF 100%); color: #FFFFFF;}
-    .lumen-hero h1 {color: #FFFFFF; margin: 0; padding: 0; font-size: 2rem;}
-    .lumen-hero p {margin: .25rem 0 0 0; opacity: .9;}
-    [data-testid='stMetric'] {background: #FFFFFF; border: 1px solid #E2DEEE; border-radius: 12px;
+    .lumen-hero {padding: 1.1rem 1.4rem; border-radius: 14px; margin-bottom: .6rem;
+                 border: 1px solid rgba(128, 128, 128, .35);}
+    .lumen-hero h1 {margin: 0; padding: 0; font-size: 2rem; letter-spacing: -.01em;}
+    .lumen-hero p {margin: .3rem 0 0 0; opacity: .78; max-width: 70ch;}
+    [data-testid='stMetric'] {border: 1px solid rgba(128, 128, 128, .35); border-radius: 12px;
                               padding: .6rem .8rem;}
-    [data-testid='stMetricValue'] {color: #4429B0;}
+    [data-testid='stMetricValue'] {font-variant-numeric: tabular-nums;}
     </style>""", unsafe_allow_html=True)
 
 
@@ -107,7 +108,7 @@ def timing_chart(tim: dict):
                        "ms": [tim[s] for s in STAGES]})
     base = alt.Chart(df).encode(y=alt.Y("stage:N", title=None, sort=None, axis=alt.Axis(labelOverlap=False, labelLimit=140)),
                                 x=alt.X("ms:Q", title="milliseconds per stage"))
-    return (base.mark_bar(color="#6D4AFF", cornerRadiusEnd=4)
+    return (base.mark_bar(color="#8D8D96", cornerRadiusEnd=4)
             + base.mark_text(align="left", dx=4).encode(text=alt.Text("ms:Q", format=".1f"))
             ).encode(tooltip=["stage", alt.Tooltip("ms:Q", format=".1f")]).properties(height=130, padding={"right": 30})
 
@@ -247,7 +248,7 @@ if view == VIEWS[0]:
             hm = pd.DataFrame(rows)
             base = alt.Chart(hm).encode(x=alt.X("a:N", title=None), y=alt.Y("b:N", title=None))
             st.altair_chart(
-                base.mark_rect().encode(color=alt.Color("sim:Q", scale=alt.Scale(scheme="purples", domain=[-0.1, 1]),
+                base.mark_rect().encode(color=alt.Color("sim:Q", scale=alt.Scale(scheme="greys", domain=[-0.1, 1]),
                                                         title="cosine"), tooltip=["a", "b", alt.Tooltip("sim", format=".2f")])
                 + base.mark_text(fontSize=12).encode(text=alt.Text("sim:Q", format=".2f"),
                                                      color=alt.condition("datum.sim > 0.5", alt.value("black"),

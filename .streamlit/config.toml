@@ -1,29 +1,52 @@
-# Theme "Lumen" (face recognition): soft light surface, one violet accent, coral only for "Unknown".
-# Token reference: THEME.md
+# Monochrome theme (face recognition): black, white and grays only. Dark is the default;
+# the app menu (top right, Settings) switches to light. Token reference: THEME.md
+# Recognized vs Unknown faces are told apart by solid vs dashed boxes and labels, never colour.
 [theme]
-base = "light"
-primaryColor = "#6D4AFF"
-backgroundColor = "#F7F6FB"
-secondaryBackgroundColor = "#EEEBF7"
-textColor = "#1F1B2E"
-linkColor = "#5535E0"
-borderColor = "#E2DEEE"
+base = "dark"
 font = "sans-serif"
-headingFontWeights = [750, 650, 600]
-baseRadius = "12px"
+headingFontWeights = [700, 650, 600]
+baseRadius = "10px"
 showWidgetBorder = true
-blueColor = "#6D4AFF"
-violetColor = "#6D4AFF"
-greenColor = "#2E9E7A"
-redColor = "#E4572E"
-orangeColor = "#E4572E"
-yellowColor = "#B7791F"
-chartCategoricalColors = ["#6D4AFF", "#E4572E", "#A995FF", "#2E9E7A", "#4B3A99", "#F2A48C", "#8E88A3"]
-chartSequentialColors = ["#F4F1FF", "#E3DCFF", "#CBBEFF", "#B19EFF", "#977DFF", "#7E5DFF", "#6D4AFF", "#5838D9", "#4429B0", "#311C86"]
 
-[theme.sidebar]
+[theme.dark]
+primaryColor = "#F4F4F5"
+backgroundColor = "#0B0B0C"
+secondaryBackgroundColor = "#1C1C1F"
+textColor = "#EDEDEF"
+linkColor = "#FFFFFF"
+borderColor = "#2E2E33"
+blueColor = "#D4D4D8"
+violetColor = "#D4D4D8"
+greenColor = "#F4F4F5"
+redColor = "#FFFFFF"
+orangeColor = "#D4D4D8"
+yellowColor = "#D4D4D8"
+chartCategoricalColors = ["#F4F4F5", "#8D8D96", "#C8C8CE", "#5C5C65", "#E4E4E7", "#3F3F46", "#A8A8B0"]
+chartSequentialColors = ["#18181B", "#27272A", "#3F3F46", "#52525B", "#71717A", "#8D8D96", "#A8A8B0", "#C8C8CE", "#E4E4E7", "#FAFAFA"]
+
+[theme.dark.sidebar]
+backgroundColor = "#131315"
+secondaryBackgroundColor = "#1C1C1F"
+
+[theme.light]
+primaryColor = "#141417"
+backgroundColor = "#FAFAFA"
+secondaryBackgroundColor = "#F0F0F2"
+textColor = "#141417"
+linkColor = "#000000"
+borderColor = "#DCDCE0"
+blueColor = "#3A3A40"
+violetColor = "#3A3A40"
+greenColor = "#141417"
+redColor = "#000000"
+orangeColor = "#3A3A40"
+yellowColor = "#3A3A40"
+chartCategoricalColors = ["#141417", "#8D8D96", "#3A3A40", "#C8C8CE", "#55555D", "#E4E4E7", "#6B6B74"]
+chartSequentialColors = ["#FAFAFA", "#E4E4E7", "#C8C8CE", "#A8A8B0", "#8D8D96", "#71717A", "#52525B", "#3F3F46", "#27272A", "#09090B"]
+
+[theme.light.sidebar]
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F1FF"
+secondaryBackgroundColor = "#F0F0F2"
 
 [browser]
 gatherUsageStats = false

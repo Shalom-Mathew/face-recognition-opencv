@@ -6,10 +6,13 @@
 <title>Face recognition · recorded replay</title>
 <meta name="description" content="Multi-face detection and recognition with OpenCV YuNet + SFace. Replay of a real recorded run.">
 <link rel="stylesheet" href="style.css">
+<script>try{if(localStorage.getItem("face-theme")==="light")document.documentElement.dataset.theme="light"}catch(e){}</script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header class="hero">
   <div class="wrap">
+    <button type="button" class="theme-toggle" id="themeBtn" aria-pressed="false">◐ Light theme</button>
     <span class="badge">● Recorded replay · not live</span>
     <h1>Multi-face detection &amp; recognition</h1>
     <p class="lead">OpenCV <b>YuNet</b> finds faces, <b>SFace</b> turns each one into a 128-number fingerprint, and a cosine
@@ -18,7 +21,7 @@
   </div>
 </header>
 
-<main class="wrap">
+<main class="wrap" id="main">
   <section class="kpis" id="kpis"></section>
 
   <section class="card">
@@ -106,5 +109,12 @@ venv\Scripts\python.exe tools\record_demo.py          # regenerate this replay</
 </footer>
 <script src="data.js"></script>
 <script src="app.js"></script>
+<script>
+// Dark is the default; the choice is remembered on this device.
+(function () { const b = document.getElementById("themeBtn"), r = document.documentElement;
+  const paint = () => { const l = r.dataset.theme === "light"; b.textContent = l ? "◑ Dark theme" : "◐ Light theme"; b.setAttribute("aria-pressed", String(l)); };
+  b.addEventListener("click", () => { if (r.dataset.theme === "light") delete r.dataset.theme; else r.dataset.theme = "light";
+    try { localStorage.setItem("face-theme", r.dataset.theme || "dark"); } catch (e) {} paint(); }); paint(); })();
+</script>
 </body>
 </html>

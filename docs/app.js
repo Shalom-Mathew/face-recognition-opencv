@@ -2,7 +2,7 @@
 (() => {
   const D = window.DEMO;
   const $ = (id) => document.getElementById(id);
-  const ACCENT = "#6D4AFF", UNKNOWN = "#E4572E";
+  const ACCENT = "var(--text)", UNKNOWN = "var(--muted)";  // SVG fills follow the theme; the photo canvas uses white boxes on a black halo
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const pretty = (n) => n === "Unknown" ? "Unknown" : n.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
@@ -48,17 +48,18 @@
     ctx.drawImage(img, 0, 0);
     const lw = Math.max(2, Math.round(canvas.width / 300));
     p.faces.forEach((f) => {
-      const name = decide(f, t), isKnown = name !== "Unknown", col = isKnown ? ACCENT : UNKNOWN;
+      const name = decide(f, t), isKnown = name !== "Unknown";
       const [x, y, w, h] = f.box;
-      ctx.lineWidth = lw + 2; ctx.strokeStyle = "rgba(0,0,0,.35)"; ctx.setLineDash(isKnown ? [] : [10, 7]);
+      ctx.lineWidth = lw + 3; ctx.strokeStyle = "#000"; ctx.setLineDash(isKnown ? [] : [10, 7]);
       ctx.strokeRect(x, y, w, h);
-      ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
-      const label = `${pretty(name)} ${f.candidates[0][1].toFixed(2)}`;
+      ctx.lineWidth = lw; ctx.strokeStyle = "#fff"; ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+      const label = `${isKnown ? "" : "? "}${pretty(name)} ${f.candidates[0][1].toFixed(2)}`;
       ctx.font = `600 ${Math.max(12, Math.round(canvas.width / 55))}px system-ui, sans-serif`;
       const tw = ctx.measureText(label).width + 10, th = Math.max(18, Math.round(canvas.width / 40));
       const lx = Math.min(Math.max(0, x), canvas.width - tw), ly = Math.max(th, y);
-      ctx.fillStyle = col; ctx.fillRect(lx, ly - th, tw, th);
-      ctx.fillStyle = "#fff"; ctx.fillText(label, lx + 5, ly - th * 0.28);
+      ctx.fillStyle = isKnown ? "#fff" : "#000"; ctx.fillRect(lx, ly - th, tw, th);
+      ctx.lineWidth = 1; ctx.strokeStyle = isKnown ? "#000" : "#fff"; ctx.strokeRect(lx, ly - th, tw, th);
+      ctx.fillStyle = isKnown ? "#000" : "#fff"; ctx.fillText(label, lx + 5, ly - th * 0.28);
     });
   }
 
@@ -97,9 +98,9 @@
   let hm = `<table class="hm"><tr><th></th>${P.map((n) => `<th>${esc(pretty(n).split(" ")[0])}</th>`).join("")}</tr>`;
   D.sim_matrix.forEach((row, i) => {
     hm += `<tr><th class="row">${esc(pretty(P[i]).split(" ")[0])}</th>` + row.map((v) => {
-      if (v === null) return `<td title="only one photo enrolled" style="background:#EEEBF7">n/a</td>`;
+      if (v === null) return `<td title="only one photo enrolled" style="background:var(--surface-2)">n/a</td>`;
       const a = Math.max(0.05, v);
-      return `<td style="background:rgba(109,74,255,${a.toFixed(2)});color:${a > 0.5 ? "#fff" : "#1F1B2E"}">${v.toFixed(2)}</td>`;
+      return `<td style="background:rgba(var(--hm),${a.toFixed(2)});color:${a > 0.5 ? "var(--on-hm)" : "var(--text)"}">${v.toFixed(2)}</td>`;
     }).join("") + "</tr>";
   });
   $("heatmap").innerHTML = hm + "</table>";
@@ -128,13 +129,13 @@
     whoNames.forEach((n, i) => {
       const y = 10 + i * rowH;
       s += `<text x="${left - 8}" y="${y + 14}" text-anchor="end">${esc(pretty(n))}</text>`;
-      s += `<rect x="${left}" y="${y + 3}" width="${W - left - 10}" height="16" rx="4" fill="#F4F1FF"/>`;
+      s += `<rect x="${left}" y="${y + 3}" width="${W - left - 10}" height="16" rx="4" fill="var(--surface-2)"/>`;
       V.timeline.filter((r) => r.name === n).forEach((r) => {
         s += `<rect x="${x(r.t) - 3}" y="${y + 3}" width="7" height="16" rx="2" fill="${n === "Unknown" ? UNKNOWN : ACCENT}"><title>${esc(pretty(n))} at ${r.t}s, similarity ${r.sim}</title></rect>`;
       });
     });
     for (let t = 0; t <= V.length_s; t += 5) s += `<text x="${x(t)}" y="${H - 4}" text-anchor="middle">${t}s</text>`;
-    if (cursor !== undefined) s += `<line x1="${x(cursor)}" x2="${x(cursor)}" y1="6" y2="${H - 16}" stroke="#1F1B2E" stroke-width="1.5"/>`;
+    if (cursor !== undefined) s += `<line x1="${x(cursor)}" x2="${x(cursor)}" y1="6" y2="${H - 16}" stroke="var(--text)" stroke-width="1.5"/>`;
     $("whoWhen").innerHTML = s + "</svg>";
   }
   showFrame(0);
@@ -147,12 +148,12 @@
     const bw = (W - l - 10) / B.rows.length;
     let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Latency by input size">`;
     for (let g = 0; g <= mx; g += 50) { const y = H - b - (H - b - 10) * g / mx;
-      s += `<line x1="${l}" x2="${W - 10}" y1="${y}" y2="${y}" stroke="#E2DEEE"/><text x="${l - 6}" y="${y + 4}" text-anchor="end">${g}</text>`; }
+      s += `<line x1="${l}" x2="${W - 10}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${l - 6}" y="${y + 4}" text-anchor="end">${g}</text>`; }
     B.rows.forEach((r, i) => {
       const h = (H - b - 10) * r.median_ms / mx, x0 = l + i * bw + bw * 0.2, y = H - b - h;
       const isDefault = r.max_side === 1280;
-      s += `<rect x="${x0}" y="${y}" width="${bw * 0.6}" height="${h}" rx="4" fill="${isDefault ? "#4429B0" : ACCENT}" opacity="${isDefault ? 1 : 0.75}"><title>${r.max_side}px: ${r.median_ms} ms</title></rect>`;
-      s += `<text x="${x0 + bw * 0.3}" y="${y - 5}" text-anchor="middle" style="fill:#1F1B2E;font-weight:600">${Math.round(r.median_ms)} ms</text>`;
+      s += `<rect x="${x0}" y="${y}" width="${bw * 0.6}" height="${h}" rx="4" fill="${isDefault ? "var(--accent-strong)" : "var(--bar)"}"><title>${r.max_side}px: ${r.median_ms} ms</title></rect>`;
+      s += `<text x="${x0 + bw * 0.3}" y="${y - 5}" text-anchor="middle" style="fill:var(--text);font-weight:600">${Math.round(r.median_ms)} ms</text>`;
       s += `<text x="${x0 + bw * 0.3}" y="${H - b + 15}" text-anchor="middle">${r.max_side}px${isDefault ? " ★" : ""}</text>`;
       s += `<text x="${x0 + bw * 0.3}" y="${H - b + 28}" text-anchor="middle">${(1000 / r.median_ms).toFixed(1)}/s</text>`;
     });
