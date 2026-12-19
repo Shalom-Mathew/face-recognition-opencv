@@ -1,19 +1,15 @@
-# Theme "Lumen" (face recognition demo)
+# Theme: monochrome (face recognition demo)
 
-Soft light surface, one violet accent. Coral is reserved for "Unknown" faces only.
+Black, white and grays only. Dark is the default; light is a switch (Streamlit: app menu > Settings; replay page: header toggle).
 
-| Token | Value | Use |
-|---|---|---|
-| bg | `#F7F6FB` | page background |
-| surface | `#FFFFFF` | sidebar, metric cards |
-| surface-2 | `#EEEBF7` | inputs, secondary blocks |
-| border | `#E2DEEE` | card and widget borders |
-| text | `#1F1B2E` | body text (contrast 15:1 on bg) |
-| accent | `#6D4AFF` | primary buttons, recognized-face boxes, charts (5.2:1 on white) |
-| accent-strong | `#4429B0` | metric values |
-| unknown | `#E4572E` | dashed box for Unknown faces |
-| radius | 12 px (cards 12, hero 16) | |
-| type | system sans-serif, headings 750/650/600 | |
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| bg | `#0B0B0C` | `#FAFAFA` | page background |
+| surface-2 | `#1C1C1F` | `#F0F0F2` | inputs, secondary blocks |
+| border | `#2E2E33` | `#DCDCE0` | card and widget borders |
+| text | `#EDEDEF` | `#141417` | body text (15:1+) |
+| muted | `#A3A3AB` | `#55555D` | secondary text (7:1+) |
+| primary | `#F4F4F5` | `#141417` | primary buttons, emphasis |
 
-Status never relies on colour alone: recognized = solid box, Unknown = dashed box, and every box has a text label.
-Tokens live in `.streamlit/config.toml`; the hero header and metric cards are small CSS in `app.py` (`apply_theme`).
+Status never relies on colour: recognized = solid white box over a black halo with a white label; Unknown = dashed box with a black "? Unknown" label.
+Tokens live in `.streamlit/config.toml` ([theme.dark], [theme.light]) and `docs/style.css`; the hero and metric cards are small CSS in `app.py` (`apply_theme`).
