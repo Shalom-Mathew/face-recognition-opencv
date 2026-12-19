@@ -12,3 +12,5 @@ faces_log.csv
 firebase_creds.json
 *.json.key
 .env
+# your own face photos, embeddings and calibration: this computer only, never committed or deployed
+private_faces/

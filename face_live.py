@@ -1,0 +1,267 @@
+"""Live face recognition on a stream of frames (camera, browser camera, replayed video).
+
+LiveRecognizer wraps FaceEngine (YuNet detector + SFace embeddings) and adds what a live
+feed needs on top of single-photo recognition:
+
+* tracking: faces are linked across frames by box overlap (IoU), so each person on screen
+  keeps one track id;
+* temporal voting: a track only shows a name when most of its last `window` frames matched
+  that person above the threshold; otherwise it shows Unknown. One lucky frame of a
+  stranger cannot flash a name, and one blurry frame of a known person does not drop it;
+* sightings: one row per track (first seen, last seen, frames, best similarity) instead of
+  a CSV row per frame.
+
+Also: private_db_path() / calibrate() for the "enroll me from my own photos" flow.
+"""
+from __future__ import annotations
+
+import json
+import time
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from face_engine import UNKNOWN, FaceDB, FaceEngine, FaceResult, annotate
+
+HERE = Path(__file__).resolve().parent
+PRIVATE_DIR = HERE / "private_faces"          # gitignored: your own photos, embeddings, calibration
+PRIVATE_DB = PRIVATE_DIR / "private_db.npz"
+CALIBRATION = PRIVATE_DIR / "calibration.json"
+IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _iou(a, b) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix, iy = max(0, min(ax + aw, bx + bw) - max(ax, bx)), max(0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    return inter / max(aw * ah + bw * bh - inter, 1)
+
+
+@dataclass
+class Track:
+    tid: int
+    box: tuple
+    votes: deque                      # (name above threshold or Unknown, similarity) per frame
+    first_seen: datetime
+    last_seen: datetime
+    frames: int = 0
+    best: dict = field(default_factory=dict)     # name -> best similarity seen
+    missed: int = 0
+    label: str = UNKNOWN
+
+
+class LiveRecognizer:
+    def __init__(self, engine: FaceEngine, window: int = 5, iou: float = 0.3, max_missed: int = 8):
+        self.engine, self.window, self.iou, self.max_missed = engine, window, iou, max_missed
+        self.tracks: list[Track] = []
+        self.done: list[Track] = []
+        self._next = 1
+        self.frames = 0
+        self.timings: list[dict] = []
+
+    def _vote(self, t: Track) -> tuple[str, float]:
+        """Name shown for a track: majority of the window, and only if it has >= half the votes."""
+        known = [(n, s) for n, s in t.votes if n != UNKNOWN]
+        if known:
+            name, count = Counter(n for n, _ in known).most_common(1)[0]
+            if count * 2 >= len(t.votes):
+                return name, float(np.mean([s for n, s in known if n == name]))
+        return UNKNOWN, float(np.mean([s for _, s in t.votes]))
+
+    def process(self, frame: np.ndarray, now: datetime | None = None):
+        """Recognise faces in one frame. Returns (annotated_bgr, smoothed results, timings)."""
+        now = now or datetime.now()
+        t0 = time.perf_counter()
+        raw: list[FaceResult] = self.engine.recognize(frame)
+        tim = dict(self.engine.last_timings)
+        free = list(self.tracks)
+        shown: list[FaceResult] = []
+        for r in sorted(raw, key=lambda r: -r.box[2] * r.box[3]):
+            best = max(free, key=lambda t: _iou(t.box, r.box), default=None)
+            if best is not None and _iou(best.box, r.box) >= self.iou:
+                t = best
+                free.remove(t)
+            else:
+                t = Track(self._next, r.box, deque(maxlen=self.window), now, now)
+                self._next += 1
+                self.tracks.append(t)
+            person = r.candidates[0][0] if r.candidates else None
+            t.box, t.last_seen, t.missed = r.box, now, 0
+            t.frames += 1
+            t.votes.append((r.name, r.similarity))
+            if person is not None:
+                t.best[person] = max(t.best.get(person, -1.0), r.similarity)
+            t.label, sim = self._vote(t)
+            shown.append(FaceResult(r.box, r.det_score, t.label, round(sim, 4), r.candidates, r.crop))
+        for t in free:                                    # faces not seen in this frame
+            t.missed += 1
+        for t in [t for t in self.tracks if t.missed > self.max_missed]:
+            self.tracks.remove(t)
+            self.done.append(t)
+        self.frames += 1
+        tim["total_ms"] = (time.perf_counter() - t0) * 1e3
+        self.timings.append(tim)
+        return annotate(frame, shown), shown, tim
+
+    def sightings(self) -> list[dict]:
+        """One row per tracked face: who, when, for how long, how confident."""
+        rows = []
+        for t in self.done + self.tracks:
+            name = t.label
+            rows.append({"track": t.tid, "name": name, "first_seen": t.first_seen.strftime("%H:%M:%S"),
+                         "last_seen": t.last_seen.strftime("%H:%M:%S"), "frames": t.frames,
+                         "best_similarity": round(max(t.best.values()), 3) if t.best else None,
+                         "closest_enrolled": max(t.best, key=t.best.get) if t.best else None})
+        return rows
+
+
+# ------------------------------------------------------ private enrollment ----
+def display_name(person_dir: Path) -> str:
+    """Name shown on screen for private_faces/<folder>: the first line of name.txt in that
+    folder if present (e.g. folder "owner" + name.txt with your name), else the folder name."""
+    f = Path(person_dir) / "name.txt"
+    try:
+        name = f.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+        return name or Path(person_dir).name
+    except (OSError, IndexError):
+        return Path(person_dir).name
+
+
+def enroll_folder(engine: FaceEngine, folder: Path = PRIVATE_DIR) -> dict[str, tuple[int, int]]:
+    """Enroll private_faces/<folder>/*.jpg under display_name(). Returns {name: (enrolled, photos)}."""
+    out = {}
+    for person in sorted(d for d in Path(folder).iterdir() if d.is_dir()):
+        photos = sorted(p for p in person.iterdir() if p.suffix.lower() in IMG_EXT)
+        name = display_name(person)
+        engine.db.remove(name)
+        ok = sum(engine.enroll(name, cv2.imread(str(p))) for p in photos)
+        out[name] = (ok, len(photos))
+    return out
+
+
+def load_private_db() -> FaceDB | None:
+    return FaceDB(PRIVATE_DB) if PRIVATE_DB.exists() else None
+
+
+def save_private(db: FaceDB, names: list[str]) -> None:
+    """Store only these people's embeddings (never photos) in the private database."""
+    PRIVATE_DIR.mkdir(exist_ok=True)
+    priv = FaceDB(PRIVATE_DB)
+    for n in names:
+        priv.remove(n)
+        for m, f in zip(db.names, db.feats):
+            if m == n:
+                priv.add(n, f)
+    priv.save()
+
+
+def calibrate(engine: FaceEngine, person: str, impostor_images: list[np.ndarray], floor: float = 0.363) -> dict:
+    """Pick a match threshold for `person` from data.
+
+    genuine  = leave-one-out similarities between that person's own enrolled embeddings
+    impostor = similarity of every face in impostor_images to that person's embeddings
+    The threshold is placed between the highest impostor score and the lowest genuine score
+    (never below the SFace default), so strangers stay Unknown.
+    """
+    db = engine.db
+    own = db.feats[[i for i, n in enumerate(db.names) if n == person]]
+    if len(own) == 0:
+        raise ValueError(f"{person!r} is not enrolled")
+    sims = own @ own.T
+    genuine = [float(sims[i][np.arange(len(own)) != i].max()) for i in range(len(own))] if len(own) > 1 else []
+    impostor = []
+    for img in impostor_images:
+        for _f, _s, feat, _c in engine.embed_faces(img):
+            impostor.append(float((own @ feat).max()))
+    hi_imp = max(impostor) if impostor else 0.0
+    lo_gen = min(genuine) if genuine else 1.0
+    thr = max(floor, round((hi_imp + lo_gen) / 2, 3) if lo_gen > hi_imp else round(hi_imp + 0.02, 3))
+    return {"person": person, "threshold": thr, "genuine_min": round(lo_gen, 3),
+            "genuine_mean": round(float(np.mean(genuine)), 3) if genuine else None,
+            "impostor_max": round(hi_imp, 3), "impostor_mean": round(float(np.mean(impostor)), 3) if impostor else None,
+            "impostor_faces": len(impostor), "own_photos": int(len(own)),
+            "separable": bool(lo_gen > hi_imp), "when": datetime.now().isoformat(timespec="seconds")}
+
+
+def save_calibration(result: dict, path: Path = CALIBRATION) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+def load_calibration() -> dict | None:
+    try:
+        return json.loads(CALIBRATION.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# ------------------------------------------------------------------ cameras ----
+def open_camera(index: int):
+    """cv2.VideoCapture with the DirectShow fallback that some Windows webcams need."""
+    cap = cv2.VideoCapture(index)
+    if not cap.isOpened() and hasattr(cv2, "CAP_DSHOW"):
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    return cap
+
+
+def list_cameras(max_index: int = 4) -> list[dict]:
+    """Camera indices that deliver a frame: [{"index", "width", "height"}]. Empty on a server."""
+    found = []
+    for i in range(max_index):
+        cap = open_camera(i)
+        try:
+            if not cap.isOpened():
+                continue
+            for _ in range(5):
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    found.append({"index": i, "width": int(frame.shape[1]), "height": int(frame.shape[0])})
+                    break
+        finally:
+            cap.release()
+    return found
+
+
+def camera_frames(source, warmup: int = 5, max_failures: int = 30, realtime: bool = False):
+    """Yield BGR frames from a camera index or a video file. Webcams: skip warm-up frames,
+    retry dropped reads, reopen once. Files: optionally paced at their own frame rate.
+    The capture is released when the generator is closed (also on an exception)."""
+    is_cam = isinstance(source, int)
+    cap = open_camera(source) if is_cam else cv2.VideoCapture(str(source))
+    if not cap.isOpened():
+        raise IOError(f"cannot open {source!r}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 0
+    fps = fps if 1 < fps < 240 else 25.0
+    fails, reopened, n, t0 = 0, False, 0, time.perf_counter()
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                if not is_cam:
+                    return
+                fails += 1
+                if fails <= max_failures:
+                    time.sleep(0.01)
+                    continue
+                if reopened:
+                    return
+                cap.release()
+                cap, reopened, fails = open_camera(source), True, 0
+                continue
+            fails = 0
+            n += 1
+            if is_cam and n <= warmup:
+                continue
+            if realtime and not is_cam:
+                lag = n / fps - (time.perf_counter() - t0)
+                if lag > 0:
+                    time.sleep(lag)
+            yield frame
+    finally:
+        cap.release()

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import os
 import tempfile
 import time
 from datetime import datetime
@@ -17,6 +18,9 @@ import pandas as pd
 import streamlit as st
 
 from face_engine import CSV_FIELDS, UNKNOWN, CsvLogger, FaceDB, FaceEngine, annotate
+from face_live import PRIVATE_DIR, enroll_folder, load_calibration, load_private_db, save_private
+
+ON_SERVER = bool(os.environ.get("RENDER"))   # hosted app: no private faces, no local camera
 
 ROOT = Path(__file__).resolve().parent
 TRAIN, TEST = ROOT / "sample_data" / "train", ROOT / "sample_data" / "test"
@@ -57,6 +61,14 @@ ss.setdefault("gallery", {})          # name -> list of aligned 112x112 crops
 ss.setdefault("log", [])              # dict rows (CSV_FIELDS + latency_ms)
 ss.setdefault("perf", [])             # per-image timings
 engine.db = ss.db
+if not ON_SERVER and "private_loaded" not in ss:     # your own enrolled faces (local only, gitignored)
+    ss.private_loaded = False
+    priv = load_private_db()
+    if priv is not None and priv.names:
+        for n, f in zip(priv.names, priv.feats):
+            ss.db.add(n, f)
+        ss.private_loaded = sorted(priv.people())
+CAL = None if ON_SERVER else load_calibration()
 
 
 def decode(file) -> np.ndarray:
@@ -136,8 +148,12 @@ with st.sidebar:
     st.header("Settings")
     det_t = st.slider("Detection confidence", 0.3, 0.99, 0.80, 0.01,
                       help="YuNet score threshold: lower finds smaller / blurrier faces, more false positives")
-    match_t = st.slider("Match threshold (cosine)", 0.20, 0.80, 0.363, 0.005,
-                        help="SFace authors recommend 0.363. Higher = stricter, more 'Unknown'")
+    match_t = st.slider("Match threshold (cosine)", 0.20, 0.80, float(CAL["threshold"]) if CAL else 0.363, 0.005,
+                        help="SFace authors recommend 0.363. Higher = stricter, more 'Unknown'. "
+                             "Calibrated from your own photos when tools/enroll_me.py has been run")
+    if CAL:
+        st.caption(f"Calibrated for {CAL['person']}: own photos ≥ {CAL['genuine_min']}, "
+                   f"other faces ≤ {CAL['impostor_max']} → {CAL['threshold']}")
     engine.set_thresholds(det_t, match_t)
     st.divider()
     st.subheader("Face database")
@@ -154,6 +170,17 @@ with st.sidebar:
                 for p in sorted(d.iterdir()):
                     enroll(d.name, cv2.imread(str(p)))
         st.rerun()
+    if not ON_SERVER:
+        if ss.get("private_loaded"):
+            st.caption(f"Private faces loaded: {', '.join(ss.private_loaded)} (from private_faces/, this computer only)")
+        if PRIVATE_DIR.exists() and any(d.is_dir() for d in PRIVATE_DIR.iterdir()):
+            if st.button("Enroll photos in private_faces/", width="stretch",
+                         help="One sub-folder per person, e.g. private_faces/owner/*.jpg (name.txt inside = name shown). Stays on this computer."):
+                with st.spinner("Enrolling…"):
+                    rep_ = enroll_folder(engine)
+                    save_private(ss.db, list(rep_))
+                st.toast(", ".join(f"{n}: {a}/{b} photos" for n, (a, b) in rep_.items()))
+                ss.private_loaded = sorted(rep_)
     if b2.button("Clear", width="stretch"):
         ss.db.names, ss.db.feats = [], np.zeros((0, 128), np.float32)
         ss.gallery = {}
@@ -171,7 +198,7 @@ st.markdown("<div class='lumen-hero'><h1>Multi-face detection &amp; recognition<
             "<p>OpenCV YuNet + SFace · local face database · every face written to a CSV log</p></div>",
             unsafe_allow_html=True)
 
-VIEWS = ["① Enroll", "② Photos", "③ Video", "④ Webcam", "⑤ CSV log", "⑥ Performance"]
+VIEWS = ["① Enroll", "② Photos", "③ Video", "④ Live camera", "⑤ CSV log", "⑥ Performance"]
 view = st.radio("View", VIEWS, horizontal=True, key="view", label_visibility="collapsed")
 st.divider()
 
@@ -183,9 +210,16 @@ if view == VIEWS[0]:
         name = st.text_input("Name", placeholder="e.g. your name")
         files = st.file_uploader("Photos of that person (1–5)", type=["jpg", "jpeg", "png", "webp"],
                                  accept_multiple_files=True, key="enroll_up")
+        keep = (not ON_SERVER) and st.checkbox(
+            "Keep on this computer", value=True,
+            help="Saves the face embeddings (not the photos) to private_faces/private_db.npz, which is gitignored "
+                 "and never deployed, so you are recognised next time the app starts.")
         if st.button("Enroll", type="primary", disabled=not (name and files)):
             ok = sum(enroll(name.strip(), decode(f)) for f in files)
             (st.success if ok else st.error)(f"Enrolled {ok}/{len(files)} photo(s) for {name}")
+            if ok and keep:
+                save_private(ss.db, [name.strip()])
+                st.caption("Saved to private_faces/ on this computer.")
             if ok < len(files):
                 st.caption("Photos with no detectable face were skipped.")
         st.caption("Tip: use **Load samples** in the sidebar for 5 ready-made people.")
@@ -319,17 +353,17 @@ if view == VIEWS[2]:
         else:
             st.info("No faces found in the video.")
 
-# --------------------------------------------------------------- webcam ----
+# ---------------------------------------------------------- live camera ----
+def sample_clip_path() -> Path:
+    vpath = Path(tempfile.gettempdir()) / "face_demo_sample.avi"
+    if not vpath.exists():
+        sample_clip(vpath)
+    return vpath
+
+
 if view == VIEWS[3]:
-    st.caption("Takes a snapshot in the browser; nothing leaves this machine.")
-    shot = st.camera_input("Snapshot") if st.toggle("Turn on camera") else None
-    if shot is not None:
-        img = decode(shot)
-        res, tim = run_recognition(img, "webcam")
-        show_result(img, res, tim, "webcam snapshot")
-        nm = st.text_input("Not recognized? Enroll the largest face as:")
-        if nm and st.button("Enroll from snapshot"):
-            st.success("Enrolled") if enroll(nm.strip(), img) else st.error("No face found")
+    from live_faces import live_view
+    live_view(engine, sample_clip_path, run_recognition, show_result, enroll)
 
 # ------------------------------------------------------------------ log ----
 if view == VIEWS[4]:
