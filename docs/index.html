@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face recognition · recorded replay</title>
+<meta name="description" content="Multi-face detection and recognition with OpenCV YuNet + SFace. Replay of a real recorded run.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <span class="badge">● Recorded replay · not live</span>
+    <h1>Multi-face detection &amp; recognition</h1>
+    <p class="lead">OpenCV <b>YuNet</b> finds faces, <b>SFace</b> turns each one into a 128-number fingerprint, and a cosine
+      match against enrolled people names them, or says <i>Unknown</i>. Every face is written to a CSV log.</p>
+    <p class="meta" id="meta"></p>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="kpis" id="kpis"></section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Photo explorer</h2>
+      <p>Pick a photo. Drag the match threshold to see how the decision changes, recomputed in your browser from the recorded similarity scores.</p>
+    </div>
+    <div class="thumbs" id="thumbs" role="tablist" aria-label="Test photos"></div>
+    <div class="explorer">
+      <div class="stage">
+        <canvas id="photo" aria-label="Photo with detected faces"></canvas>
+        <p class="legend"><span class="sw solid"></span>recognized <span class="sw dashed"></span>Unknown</p>
+      </div>
+      <aside>
+        <label class="slider">Match threshold <output id="thrOut"></output>
+          <input type="range" id="thr" min="0.15" max="0.85" step="0.001">
+        </label>
+        <p class="hint">0.363 is the value recommended for SFace. Higher is stricter.</p>
+        <div id="photoStats" class="mini"></div>
+        <div id="stageBars" class="bars"></div>
+        <div id="faceCards"></div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="section-head"><h2>Enrolled people</h2><p>The aligned 112×112 crops the model actually sees.</p></div>
+      <div id="gallery" class="gallery"></div>
+    </div>
+    <div class="card">
+      <div class="section-head"><h2>How separable are they?</h2>
+        <p>Mean cosine similarity between enrolled photos. Same person (diagonal) ≈ 0.7, different people &lt; 0.2.</p></div>
+      <div id="heatmap"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="section-head"><h2>Video replay</h2><p id="videoMeta"></p></div>
+    <div class="video">
+      <div class="player">
+        <img id="vframe" alt="Annotated video frame">
+        <div class="controls">
+          <button id="play" class="btn" aria-label="Play">▶ Play</button>
+          <input type="range" id="vseek" min="0" step="1" aria-label="Seek">
+          <span id="vtime" class="mono"></span>
+        </div>
+      </div>
+      <div><h3>Who appears when</h3><div id="whoWhen"></div></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="section-head"><h2>Speed vs input size</h2><p id="benchMeta"></p></div>
+      <div id="bench"></div>
+    </div>
+    <div class="card">
+      <div class="section-head"><h2>How it works</h2></div>
+      <ol class="steps">
+        <li><b>Detect</b> faces with YuNet (5 landmarks each), image capped at 1280 px.</li>
+        <li><b>Align</b> each face to 112×112 using the eye, nose and mouth landmarks.</li>
+        <li><b>Embed</b> with SFace into a 128-d unit vector.</li>
+        <li><b>Match</b> by cosine similarity to every enrolled embedding; best person wins if ≥ threshold.</li>
+        <li><b>Log</b> timestamp, source, frame, name, similarity, detector score and box to CSV.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="card live">
+    <div class="section-head"><h2>Run it live</h2><p>This page replays a recorded run. The real app runs locally with a webcam, uploads and the full CSV log.</p></div>
+<pre><code>git clone &lt;this repo&gt; &amp;&amp; cd &lt;repo&gt;
+python -m venv venv &amp;&amp; venv\Scripts\pip install -r requirements.txt
+venv\Scripts\python.exe -m streamlit run app.py        # Streamlit demo app
+venv\Scripts\python.exe face_cli.py enroll-dir sample_data\train
+venv\Scripts\python.exe face_cli.py recognize sample_data\test --log faces_log.csv
+venv\Scripts\python.exe tools\record_demo.py          # regenerate this replay</code></pre>
+    <p class="hint">Models download automatically from the official OpenCV Zoo on first run.</p>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p>Sample photos: public demo images from the <a href="https://github.com/ageitgey/face_recognition/tree/master/examples">ageitgey/face_recognition</a> examples.
+     Models: <a href="https://github.com/opencv/opencv_zoo">OpenCV Zoo</a> YuNet 2023mar and SFace 2021dec. All numbers on this page come from one recorded run of the code in this repository.</p>
+</footer>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

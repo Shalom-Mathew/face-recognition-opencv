@@ -29,3 +29,6 @@ venv\Scripts\python.exe -m streamlit run app.py
 ```
 Run it from this folder so `.streamlit/config.toml` (Lumen theme) is picked up. Sidebar: thresholds, **Load samples**. Note: `venv\Scripts\streamlit.exe` is broken because the venv was
 created in another folder; use `python -m streamlit`.
+
+## Static replay site
+`docs/index.html` replays a recorded run of the engine with no server (works from GitHub Pages or by opening the file). Regenerate its data and images with `venv\Scripts\python.exe tools\record_demo.py`.
