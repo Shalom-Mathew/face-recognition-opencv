@@ -1,0 +1,14 @@
+# Render Blueprint: face recognition Streamlit demo.
+# opencv-python-headless + two small ONNX models (YuNet 0.2 MB, SFace 38 MB, downloaded
+# from OpenCV Zoo on first use) keep memory well inside the free 512 MB instance.
+services:
+  - type: web
+    name: face-recognition-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true --server.maxUploadSize 50
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
