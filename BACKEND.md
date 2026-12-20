@@ -4,6 +4,14 @@ Pure OpenCV (no dlib): **YuNet** detector + **SFace** 128-d embeddings
 (`cv2.FaceDetectorYN` / `cv2.FaceRecognizerSF`, models from the official OpenCV Zoo in `models/`,
 auto-downloaded if missing). Match = cosine similarity ≥ 0.363 against enrolled faces, else `Unknown`.
 
+**Hard webcam frames** (bright window behind you, dim room, far or tilted face): when YuNet finds
+nothing above the detection threshold, a fallback chain runs: YuNet ≥ 0.6 → contrast-enhanced frame
+(CLAHE + gamma) → rotated ±30° → 2× upscale → Haar frontal/profile regions re-checked by YuNet.
+`engine.last_timings["detector"]` names the step that fired; the live view prints it with fps and
+shows "No face detected - move closer / add light" when nothing is found. `FaceEngine(robust=False)`
+gives the old single pass. Enrollment stores one flip-averaged template per photo.
+Tests: `tests/test_detection_robust.py`.
+
 | File | Purpose |
 |---|---|
 | `face_engine.py` | `FaceEngine` (detect / enroll / recognize), `FaceDB` (`known_faces.npz`), `CsvLogger`, `annotate` |

@@ -9,7 +9,10 @@ feed needs on top of single-photo recognition:
   that person above the threshold; otherwise it shows Unknown. One lucky frame of a
   stranger cannot flash a name, and one blurry frame of a known person does not drop it;
 * sightings: one row per track (first seen, last seen, frames, best similarity) instead of
-  a CSV row per frame.
+  a CSV row per frame;
+* feedback: a status strip on every frame (which detector step found the face, fps) and a
+  "No face detected" hint when nothing is found. While no face is found, the slow rescue
+  steps (2x upscale, Haar) run on every 3rd frame only, so the feed stays fluid.
 
 Also: private_db_path() / calibrate() for the "enroll me from my own photos" flow.
 """
@@ -65,6 +68,8 @@ class LiveRecognizer:
         self._next = 1
         self.frames = 0
         self.timings: list[dict] = []
+        self.empty_streak = 0
+        self._fps = deque(maxlen=15)
 
     def _vote(self, t: Track) -> tuple[str, float]:
         """Name shown for a track: majority of the window, and only if it has >= half the votes."""
@@ -79,7 +84,9 @@ class LiveRecognizer:
         """Recognise faces in one frame. Returns (annotated_bgr, smoothed results, timings)."""
         now = now or datetime.now()
         t0 = time.perf_counter()
+        self.engine.heavy_rescue = self.empty_streak % 3 == 0
         raw: list[FaceResult] = self.engine.recognize(frame)
+        self.empty_streak = 0 if raw else self.empty_streak + 1
         tim = dict(self.engine.last_timings)
         free = list(self.tracks)
         shown: list[FaceResult] = []
@@ -109,7 +116,10 @@ class LiveRecognizer:
         self.frames += 1
         tim["total_ms"] = (time.perf_counter() - t0) * 1e3
         self.timings.append(tim)
-        return annotate(frame, shown), shown, tim
+        self._fps.append(time.perf_counter())
+        fps = (len(self._fps) - 1) / (self._fps[-1] - self._fps[0]) if len(self._fps) > 1 and self._fps[-1] > self._fps[0] else 0.0
+        tim["fps"] = round(fps, 1)
+        return status_overlay(annotate(frame, shown), len(shown), tim.get("detector", "yunet"), fps), shown, tim
 
     def _alias(self, name: str) -> str:
         return self.aliases.get(name, name)
@@ -124,6 +134,25 @@ class LiveRecognizer:
                          "best_similarity": round(max(t.best.values()), 3) if t.best else None,
                          "closest_enrolled": self._alias(max(t.best, key=t.best.get)) if t.best else None})
         return rows
+
+
+NO_FACE_HINT = "No face detected - move closer / add light in front of you"
+
+
+def status_overlay(img: np.ndarray, faces: int, detector: str, fps: float) -> np.ndarray:
+    """Bottom strip: face count, detector step, fps; plus a hint banner when no face is found."""
+    h, w = img.shape[:2]
+    fs = max(0.4, w / 1400)
+    th = int(28 * fs / 0.45)
+    cv2.rectangle(img, (0, h - th), (w, h), (24, 24, 24), -1)
+    text = f"faces: {faces}   detector: {detector if faces else '-'}   {fps:4.1f} fps"
+    cv2.putText(img, text, (8, h - th // 3), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), 1, cv2.LINE_AA)
+    if not faces:
+        (tw, tt), _ = cv2.getTextSize(NO_FACE_HINT, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+        x = max(4, (w - tw) // 2)
+        cv2.rectangle(img, (x - 6, 8), (x + tw + 6, 16 + tt + 6), (46, 87, 228), -1)
+        cv2.putText(img, NO_FACE_HINT, (x, 14 + tt), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), 1, cv2.LINE_AA)
+    return img
 
 
 # ------------------------------------------------------ private enrollment ----

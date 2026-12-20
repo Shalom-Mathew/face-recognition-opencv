@@ -1,6 +1,11 @@
 """Multi-face detection + recognition backend (pure OpenCV, no dlib).
 
 Detection:   YuNet  (cv2.FaceDetectorYN, OpenCV Zoo face_detection_yunet_2023mar.onnx)
+             with a fallback chain for hard webcam frames, tried only when the previous
+             step found nothing: low-confidence YuNet -> contrast-enhanced (CLAHE + gamma)
+             -> 2x upscale (far faces) -> rotated +-30 deg (tilted heads) -> Haar
+             frontal/profile proposals re-checked by YuNet. last_timings["detector"] says
+             which step found the faces.
 Recognition: SFace  (cv2.FaceRecognizerSF, OpenCV Zoo face_recognition_sface_2021dec.onnx)
 
 A face is "recognized" when the cosine similarity between its 128-d SFace
@@ -106,27 +111,65 @@ class FaceDB:
         return sorted(((n, round(s, 4)) for n, s in best.items()), key=lambda t: -t[1])[:k]
 
 
+def _iou_xywh(a, b) -> float:
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    return float(inter / max(a[2] * a[3] + b[2] * b[3] - inter, 1e-6))
+
+
 def _l2norm(v: np.ndarray) -> np.ndarray:
     v = np.asarray(v, dtype=np.float32).reshape(-1)
     return v / (np.linalg.norm(v) + 1e-12)
 
 
+def enhance(img: np.ndarray) -> np.ndarray:
+    """Low-light / backlight rescue: CLAHE on the L channel, then lift the shadows with a
+    gamma chosen from the median brightness (dark frames get a stronger lift)."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    lab[..., 0] = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(lab[..., 0])
+    out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    med = float(np.median(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY))) / 255.0
+    gamma = float(np.clip(np.log(0.5) / np.log(min(max(med, 0.05), 0.95)), 0.4, 1.0))
+    if gamma < 0.97:
+        out = cv2.LUT(out, (np.linspace(0, 1, 256) ** gamma * 255).astype(np.uint8))
+    return out
+
+
+def _haar(name: str):
+    c = cv2.CascadeClassifier(cv2.data.haarcascades + name)
+    return None if c.empty() else c
+
+
 class FaceEngine:
+    """rescue_threshold: minimum YuNet score accepted by the fallback steps, which only run
+    when nothing passed det_threshold. robust=False gives the plain single-pass YuNet."""
+
     def __init__(self, db: FaceDB | None = None, models_dir: Path = MODELS_DIR,
                  det_threshold: float = 0.8, match_threshold: float = 0.363,
-                 max_side: int = 1280):
+                 max_side: int = 1280, robust: bool = True, rescue_threshold: float = 0.6):
         ensure_models(models_dir)
+        self.det_threshold = det_threshold
+        self.rescue_threshold = rescue_threshold
+        # the network keeps candidates down to this floor; each step filters by its own threshold
         self.detector = cv2.FaceDetectorYN.create(
-            str(models_dir / DET_MODEL), "", (320, 320), det_threshold, 0.3, 5000)
+            str(models_dir / DET_MODEL), "", (320, 320), self._floor(), 0.3, 5000)
         self.recognizer = cv2.FaceRecognizerSF.create(str(models_dir / REC_MODEL), "")
         self.db = db if db is not None else FaceDB()
         self.match_threshold = match_threshold
         self.max_side = max_side
+        self.robust = robust
+        self.heavy_rescue = True     # live mode turns the slow steps (2x upscale, Haar) off on some frames
         self.last_timings: dict = {}
+        self._cascades = None
+
+    def _floor(self) -> float:
+        return min(0.45, self.det_threshold, self.rescue_threshold)
 
     def set_thresholds(self, det_threshold: float | None = None, match_threshold: float | None = None):
         if det_threshold is not None:
-            self.detector.setScoreThreshold(det_threshold)
+            self.det_threshold = det_threshold
+            self.detector.setScoreThreshold(self._floor())
         if match_threshold is not None:
             self.match_threshold = match_threshold
 
@@ -142,9 +185,106 @@ class FaceEngine:
         h, w = img.shape[:2]
         scale = min(1.0, self.max_side / max(h, w))
         small = img if scale == 1.0 else cv2.resize(img, (int(w * scale), int(h * scale)))
-        self.detector.setInputSize((small.shape[1], small.shape[0]))
-        _, faces = self.detector.detect(small)
-        return small, (faces if faces is not None else np.zeros((0, 15), np.float32)), scale
+        small = np.ascontiguousarray(small)
+        raw = self._yunet(small)
+        faces = raw[raw[:, 14] >= self.det_threshold]
+        self.last_detector = "yunet"
+        if len(faces) or not self.robust:
+            return small, faces, scale
+        return self._rescue(small, raw, scale)
+
+    def _yunet(self, img: np.ndarray) -> np.ndarray:
+        self.detector.setInputSize((img.shape[1], img.shape[0]))
+        _, faces = self.detector.detect(img)
+        return faces if faces is not None else np.zeros((0, 15), np.float32)
+
+    def _rescue(self, small: np.ndarray, raw: np.ndarray, scale: float):
+        """Fallback chain for frames where YuNet found nothing above det_threshold.
+        Returns (image to align on, faces in that image's pixels, its scale to the input)."""
+        thr = self.rescue_threshold
+        keep = lambda f: f[f[:, 14] >= thr]  # noqa: E731
+        empty = np.zeros((0, 15), np.float32)
+        if len(keep(raw)):
+            self.last_detector = "yunet-low"
+            return small, keep(raw), scale
+        bright = enhance(small)
+        faces = keep(self._yunet(bright))
+        if len(faces):
+            self.last_detector = "yunet+enhance"
+            return bright, faces, scale
+        h, w = small.shape[:2]
+        for ang in (30, -30):                                 # tilted heads
+            M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)
+            faces = keep(self._yunet(cv2.warpAffine(bright, M, (w, h), borderMode=cv2.BORDER_REPLICATE)))
+            if len(faces):
+                self.last_detector = "yunet-rotated"
+                return bright, self._unrotate(faces, cv2.invertAffineTransform(M)), scale
+        if not self.heavy_rescue:
+            self.last_detector = "none"
+            return small, empty, scale
+        if max(small.shape[:2]) <= 960:                       # far / tiny faces on webcam frames
+            big = cv2.resize(bright, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            faces = keep(self._yunet(big))
+            if len(faces):
+                self.last_detector = "yunet-2x"
+                return big, faces, scale * 2
+        faces = self._haar_verified(bright)
+        if len(faces):
+            self.last_detector = "haar+yunet"
+            return bright, faces, scale
+        self.last_detector = "none"
+        return small, empty, scale
+
+    @staticmethod
+    def _unrotate(faces: np.ndarray, Minv: np.ndarray) -> np.ndarray:
+        out = faces.copy()
+        for f in out:
+            x, y, w, h = f[:4]
+            corners = np.array([[x, y], [x + w, y], [x, y + h], [x + w, y + h]], np.float32)
+            pts = np.vstack([corners, f[4:14].reshape(5, 2)])
+            pts = pts @ Minv[:, :2].T + Minv[:, 2]
+            x0, y0 = pts[:4].min(0)
+            x1, y1 = pts[:4].max(0)
+            f[:4] = [x0, y0, x1 - x0, y1 - y0]
+            f[4:14] = pts[4:].reshape(-1)
+        return out
+
+    def _haar_verified(self, img: np.ndarray) -> np.ndarray:
+        """Haar frontal + profile cascades propose regions; each region is cropped with a
+        margin, upscaled and re-checked by YuNet, which also supplies the 5 landmarks that
+        SFace alignment needs. Unconfirmed Haar boxes are dropped (no false boxes on walls)."""
+        if self._cascades is None:
+            self._cascades = [c for c in (_haar("haarcascade_frontalface_default.xml"),
+                                          _haar("haarcascade_profileface.xml")) if c is not None]
+        gray = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        r = min(1.0, 480.0 / max(gray.shape[:2]))             # Haar on <= 480 px: fast enough for live
+        gray = cv2.resize(gray, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else gray
+        min_side = max(16, min(gray.shape[:2]) // 24)
+        boxes = []
+        for c in self._cascades:
+            for flip in (False, True) if c is self._cascades[-1] else (False,):
+                g = cv2.flip(gray, 1) if flip else gray
+                for x, y, w, h in c.detectMultiScale(g, 1.15, 4, minSize=(min_side, min_side)):
+                    x = g.shape[1] - x - w if flip else x
+                    boxes.append(tuple(int(v / r) for v in (x, y, w, h)))
+        H, W = img.shape[:2]
+        found = []
+        for x, y, w, h in boxes[:12]:
+            m = int(0.6 * max(w, h))
+            x0, y0, x1, y1 = max(0, x - m), max(0, y - m), min(W, x + w + m), min(H, y + h + m)
+            crop = img[y0:y1, x0:x1]
+            k = max(1.0, 240.0 / max(crop.shape[:2]))
+            crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else crop
+            faces = self._yunet(np.ascontiguousarray(crop))
+            faces = faces[faces[:, 14] >= max(0.5, self._floor())]
+            for f in faces:
+                f = f.copy()
+                f[:14] /= k
+                f[0:14:2] += x0
+                f[1:14:2] += y0
+                if all(_iou_xywh(f[:4], g[:4]) < 0.3 for g in found):
+                    found.append(f)
+        return np.array(found, np.float32).reshape(-1, 15)
 
     def embed_faces(self, img: np.ndarray):
         """Return [(face_row_in_small_coords, scale, 128-d embedding, aligned_crop)].
@@ -160,12 +300,23 @@ class FaceEngine:
             out.append((f, scale, _l2norm(self.recognizer.feature(aligned)), aligned))
         t2 = time.perf_counter()
         self.last_timings = {"detect_ms": (t1 - t0) * 1e3, "embed_ms": (t2 - t1) * 1e3,
-                             "match_ms": 0.0, "faces": len(out)}
+                             "match_ms": 0.0, "faces": len(out),
+                             "detector": getattr(self, "last_detector", "yunet")}
         return out
 
+    def template(self, crop: np.ndarray) -> np.ndarray:
+        """Enrollment template from one aligned 112x112 face: the mean embedding of the crop and
+        its mirror image (covers the mirrored pose). Measured on webcam-like frames: genuine
+        matches above threshold 11/14 vs 10/14 with the plain embedding, impostor max unchanged.
+        Lighting variants (gamma / CLAHE) were tried too and lowered genuine scores, so not used."""
+        variants = [crop, cv2.flip(crop, 1)]
+        feats = [_l2norm(self.recognizer.feature(np.ascontiguousarray(v))) for v in variants]
+        return _l2norm(np.mean(feats, axis=0))
+
     # ---- high level ------------------------------------------------------
-    def enroll(self, name: str, img: np.ndarray) -> bool:
-        """Enroll the largest face in img under name. Returns False if no face."""
+    def enroll(self, name: str, img: np.ndarray, augment: bool = True) -> bool:
+        """Enroll the largest face in img under name (one template per photo; with augment,
+        the flip-averaged template()). Returns False if no face."""
         best = None
         for f, _scale, feat, crop in self.embed_faces(img):
             area = f[2] * f[3]
@@ -174,7 +325,7 @@ class FaceEngine:
         self.last_enrolled_crop = None if best is None else best[2]
         if best is None:
             return False
-        self.db.add(name, best[1])
+        self.db.add(name, self.template(best[2]) if augment else best[1])
         return True
 
     def recognize(self, img: np.ndarray) -> list[FaceResult]:
