@@ -45,6 +45,10 @@ def main() -> None:
                                          % (len(parts), len(data), hashlib.sha256(data).hexdigest()))
     if not (OUT / INT8).exists():
         urllib.request.urlretrieve(ZOO + INT8, OUT / INT8)
+    zoo = "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/"
+    for folder, out in (("face_detection_yunet", "LICENSE-yunet.txt"), ("face_recognition_sface", "LICENSE-sface.txt")):
+        if not (OUT / out).exists():                      # licence texts ship next to the models
+            urllib.request.urlretrieve(f"{zoo}{folder}/LICENSE", OUT / out)
     for name, want in SHA256.items():
         got = sha(OUT / name)
         if got != want:
