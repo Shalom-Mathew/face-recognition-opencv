@@ -93,8 +93,8 @@ def live_app():
 
 def test_browser_frames_in_app():
     at = live_app()
-    next(b for b in at.button if b.label == "Load samples").click().run()
-    at.radio(key="view").set_value("④ Live camera").run()
+    next(b for b in at.button if b.label == "Load 5 sample people").click().run()
+    at.radio(key="view").set_value("Live camera").run()
     at.radio(key="flive_source").set_value("Browser camera (also works on the hosted app)").run()
     img = cv2.resize(cv2.imread(str(TEST / "obama_and_biden.jpg")), (640, 457))
     at.session_state["fcam"] = {"session": "s1", "seq": 1, "event": "start"}
@@ -113,7 +113,7 @@ def test_browser_frames_in_app():
 
 def test_no_camera_fallback_and_replay():
     at = live_app()
-    at.radio(key="view").set_value("④ Live camera").run()
+    at.radio(key="view").set_value("Live camera").run()
     at.radio(key="flive_source").set_value("Browser camera (also works on the hosted app)").run()
     at.session_state["fcam"] = {"session": "s2", "seq": 1, "error": "NoCamera", "message": "No camera was found."}
     at.run()
@@ -132,7 +132,7 @@ def test_local_camera():
         print("SKIP test_local_camera: no camera on this machine")
         return
     at = live_app()
-    at.radio(key="view").set_value("④ Live camera").run()
+    at.radio(key="view").set_value("Live camera").run()
     label = next(o for o in at.radio(key="flive_source").options if o.startswith("Camera 0"))
     at.radio(key="flive_source").set_value(label).run()
     at.slider(key="flive_secs").set_value(10).run()

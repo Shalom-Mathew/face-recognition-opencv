@@ -186,6 +186,41 @@ def enroll_folder(engine: FaceEngine, folder: Path = PRIVATE_DIR) -> dict[str, t
     return out
 
 
+MAX_ENROLL_PHOTOS = 10
+
+
+def enroll_photos(engine: FaceEngine, name: str, photos, on_progress=None) -> list[dict]:
+    """Enroll uploaded photos one at a time. photos: [(file_name, bytes)].
+    Returns one row per photo: {"photo", "file", "ok", "faces", "message"}; never raises for a
+    bad photo, so one unreadable or face-less file cannot leave the enrollment half-done."""
+    from face_engine import load_image_bytes
+    rows = []
+    for i, (fname, data) in enumerate(photos, 1):
+        row = {"photo": i, "file": fname, "ok": False, "faces": 0, "message": ""}
+        try:
+            if i > MAX_ENROLL_PHOTOS:
+                row["message"] = f"Skipped: at most {MAX_ENROLL_PHOTOS} photos per enrollment"
+            else:
+                img = load_image_bytes(data)
+                if img is None:
+                    row["message"] = f"Photo {i} could not be read (not a JPG/PNG/WEBP image?)"
+                else:
+                    row["faces"] = len(engine.embed_faces(img))
+                    if row["faces"] == 0:
+                        row["message"] = (f"No face found in photo {i}. Use a photo where your face is "
+                                          "large, front-facing and well lit")
+                    else:
+                        row["ok"] = engine.enroll(name, img)
+                        row["message"] = "Enrolled" + (" (largest of %d faces used)" % row["faces"]
+                                                       if row["faces"] > 1 else "")
+        except Exception as e:                                  # keep going with the next photo
+            row["message"] = f"Photo {i} failed: {type(e).__name__}: {e}"
+        rows.append(row)
+        if on_progress:
+            on_progress(i, len(photos), row)
+    return rows
+
+
 def load_private_db() -> FaceDB | None:
     return FaceDB(PRIVATE_DB) if PRIVATE_DB.exists() else None
 

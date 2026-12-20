@@ -106,10 +106,12 @@ def _run(engine, source, label: str, seconds: int, window: int, realtime: bool):
 
 
 def _capture_section(engine, source, label: str, window: int, realtime: bool):
-    c = st.columns([1, 1, 3])
+    c = st.columns([1, 1, 3], vertical_alignment="bottom")
     seconds = c[2].slider("Stop automatically after (s)", 10, 600, 60, 10, key="flive_secs")
     start = c[0].button("Start", type="primary", width="stretch", key="flive_start")
-    c[1].button("Stop", width="stretch", key="flive_stop")     # a click interrupts the running loop
+    c[1].button("Stop", width="stretch", key="flive_stop",      # a click interrupts the running loop
+                help="Stops a running capture. The bottom strip of the video shows the detector and fps; "
+                     "a banner appears when no face is found.")
     if start:
         ss.pop("flive_rec", None)
         _run(engine, source, label, seconds, window, realtime)
@@ -144,7 +146,7 @@ def _browser_section(engine, window: int):
             ss.fcam_error = msg
 
     browser_camera(key="fcam", session=ss.get("fcam_session"), ack=ss.get("fcam_ack"),
-                   annotated=ss.get("fcam_out"), caption=ss.get("fcam_caption", ""), max_fps=10)
+                   annotated=ss.get("fcam_out"), caption=ss.get("fcam_caption", ""), max_fps=4 if ON_SERVER else 10)
     err = ss.get("fcam_error")
     if err:
         if err["error"] in ("NoCamera", "Unsupported"):
@@ -162,9 +164,6 @@ def _browser_section(engine, window: int):
 
 # ------------------------------------------------------------------- page ----
 def live_view(engine, sample_clip_path, run_recognition, show_result, enroll):
-    if not engine.db.names:
-        st.warning("Nobody is enrolled yet, so every face will be Unknown. Enroll yourself in ① Enroll, or use "
-                   "**Load samples** in the sidebar.")
     cams = probe_cameras(ss.get("fcam_nonce", 0))
     local = {f"Camera {c['index']} on this computer ({c['width']}×{c['height']})": c["index"] for c in cams}
     options = list(local) + [BROWSER, REPLAY, SNAPSHOT]
@@ -178,9 +177,10 @@ def live_view(engine, sample_clip_path, run_recognition, show_result, enroll):
     if not local:
         st.caption("No camera found on " + ("the server (hosted app)" if ON_SERVER else "this computer") +
                    ". Use the browser camera, or the replay of the sample clip.")
-    window = st.slider("Voting window (frames)", 1, 15, 5, key="flive_window",
-                       help="A face shows a name only when most of its last N frames matched that person. "
-                            "1 = no smoothing (raw per-frame result).")
+    with st.expander("Smoothing"):
+        window = st.slider("Voting window (frames)", 1, 15, 5, key="flive_window",
+                           help="A face shows a name only when most of its last N frames matched that person. "
+                                "1 = no smoothing (raw per-frame result).")
 
     if src in local:
         _capture_section(engine, local[src], f"camera {local[src]}", window, realtime=False)
@@ -195,6 +195,13 @@ def live_view(engine, sample_clip_path, run_recognition, show_result, enroll):
             img = cv2.imdecode(np.frombuffer(shot.getvalue(), np.uint8), cv2.IMREAD_COLOR)
             res, tim = run_recognition(img, "webcam")
             show_result(img, res, tim, "webcam snapshot")
-            nm = st.text_input("Not recognised? Enroll the largest face as:")
-            if nm and st.button("Enroll from snapshot"):
-                st.success("Enrolled") if enroll(nm.strip(), img) else st.error("No face found")
+            with st.form("snap_enroll", border=False):
+                nm = st.text_input("Not recognised? Enroll the largest face as:", max_chars=40)
+                go = st.form_submit_button("Enroll from snapshot")
+            if go:
+                if not nm.strip():
+                    st.error("Type a name first.")
+                elif enroll(nm.strip(), img):
+                    st.success(f"Enrolled this snapshot as {nm.strip()}.")
+                else:
+                    st.error("No face found in the snapshot. Move closer or add light in front of you, then retake it.")

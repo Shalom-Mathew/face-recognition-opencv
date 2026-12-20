@@ -39,6 +39,34 @@ CSV_FIELDS = ["timestamp", "source", "frame", "face_idx", "name", "similarity",
               "det_score", "x", "y", "w", "h"]
 
 
+UPLOAD_MAX_SIDE = 1600      # enrollment / photo uploads are scaled to this before any processing
+
+
+def load_image_bytes(data: bytes, max_side: int = UPLOAD_MAX_SIDE) -> np.ndarray | None:
+    """Decode an uploaded photo without holding a full-size copy: big JPEGs are decoded at
+    1/2, 1/4 or 1/8 size directly (cv2.IMREAD_REDUCED_*), then resized to max_side.
+    EXIF rotation is applied (phone portraits come out upright). None if unreadable."""
+    buf = np.frombuffer(data, np.uint8)
+    flag = cv2.IMREAD_COLOR
+    if len(data) > 1_500_000:
+        probe = cv2.imdecode(buf, cv2.IMREAD_REDUCED_GRAYSCALE_8)
+        if probe is not None:
+            side = max(probe.shape[:2]) * 8
+            for f, k in ((cv2.IMREAD_REDUCED_COLOR_8, 8), (cv2.IMREAD_REDUCED_COLOR_4, 4),
+                         (cv2.IMREAD_REDUCED_COLOR_2, 2)):
+                if side / k >= max_side:
+                    flag = f
+                    break
+    img = cv2.imdecode(buf, flag)
+    if img is None:
+        return None
+    h, w = img.shape[:2]
+    if max(h, w) > max_side:
+        s = max_side / max(h, w)
+        img = cv2.resize(img, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    return np.ascontiguousarray(img)
+
+
 def ensure_models(models_dir: Path = MODELS_DIR) -> None:
     """Download the two ONNX models from the official OpenCV Zoo if missing."""
     import urllib.request
@@ -381,11 +409,59 @@ def annotate(img: np.ndarray, results: list[FaceResult]) -> np.ndarray:
     return out
 
 
+class SafeCsvLog:
+    """Shared, thread-safe CSV log for the web app that can never break the UI.
+
+    Tries the given path (creating its folder), then the system temp folder; if neither is
+    writable it keeps logging in memory only (the app's session table still has every row).
+    Each write opens, appends and closes the file under a lock, so one instance can be shared
+    by all sessions (st.cache_resource) without a long-lived file handle."""
+
+    def __init__(self, path: str | os.PathLike, fallback_dir: str | os.PathLike | None = None):
+        import tempfile
+        import threading
+        self._lock = threading.Lock()
+        self.memory: list[dict] = []
+        self.path: Path | None = None
+        self.error: str | None = None
+        for cand in (Path(path), Path(fallback_dir or tempfile.gettempdir()) / "face_demo_logs" / Path(path).name):
+            try:
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                with open(cand, "a", newline="", encoding="utf-8") as fh:
+                    if fh.tell() == 0:
+                        csv.DictWriter(fh, fieldnames=CSV_FIELDS).writeheader()
+                self.path = cand
+                break
+            except OSError as e:
+                self.error = f"{cand}: {e}"
+
+    @property
+    def where(self) -> str:
+        return str(self.path) if self.path else "memory only (no writable folder)"
+
+    def log(self, source: str, results: list[FaceResult], frame: int = 0, timestamp: str | None = None) -> None:
+        ts = timestamp or datetime.now().isoformat(timespec="seconds")
+        rows = [dict(timestamp=ts, source=source, frame=frame, face_idx=i, name=r.name, similarity=r.similarity,
+                     det_score=round(r.det_score, 4), x=r.box[0], y=r.box[1], w=r.box[2], h=r.box[3])
+                for i, r in enumerate(results)]
+        with self._lock:
+            if self.path is not None:
+                try:
+                    with open(self.path, "a", newline="", encoding="utf-8") as fh:
+                        csv.DictWriter(fh, fieldnames=CSV_FIELDS).writerows(rows)
+                    return
+                except OSError as e:                     # disk vanished / read-only: keep going in memory
+                    self.error, self.path = f"{self.path}: {e}", None
+            self.memory.extend(rows)
+            del self.memory[:-5000]
+
+
 class CsvLogger:
     """Append-only CSV log of every recognized/unknown face."""
 
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)     # logs/ is gitignored: absent on a fresh deploy
         new = not self.path.exists() or self.path.stat().st_size == 0
         self._fh = open(self.path, "a", newline="", encoding="utf-8")
         self._w = csv.DictWriter(self._fh, fieldnames=CSV_FIELDS)

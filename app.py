@@ -17,10 +17,13 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from face_engine import CSV_FIELDS, UNKNOWN, CsvLogger, FaceDB, FaceEngine, annotate
-from face_live import PRIVATE_DIR, enroll_folder, load_calibration, load_private_db, save_private
+from face_engine import CSV_FIELDS, UNKNOWN, FaceDB, SafeCsvLog, FaceEngine, annotate, load_image_bytes
+from face_live import (MAX_ENROLL_PHOTOS, PRIVATE_DIR, enroll_folder, enroll_photos, load_calibration,
+                       load_private_db, save_private)
 
 ON_SERVER = bool(os.environ.get("RENDER"))   # hosted app: no private faces, no local camera
+if ON_SERVER:
+    cv2.setNumThreads(1)       # free hosting gives ~0.1 shared CPU: one OpenCV thread per request is enough
 
 ROOT = Path(__file__).resolve().parent
 TRAIN, TEST = ROOT / "sample_data" / "train", ROOT / "sample_data" / "test"
@@ -34,10 +37,17 @@ def apply_theme():
     CSS here only adds what config can't: a hero header and accent-tinted metric cards."""
     st.markdown("""<style>
     [data-testid='stHeader'] {background: transparent;}
-    .lumen-hero {padding: 1.1rem 1.4rem; border-radius: 16px; margin-bottom: .6rem;
-                 background: linear-gradient(135deg, #6D4AFF 0%, #8F74FF 100%); color: #FFFFFF;}
-    .lumen-hero h1 {color: #FFFFFF; margin: 0; padding: 0; font-size: 2rem;}
-    .lumen-hero p {margin: .25rem 0 0 0; opacity: .9;}
+    .block-container {padding-top: 2.2rem;}
+    /* hero: darker end of the violet ramp so white text stays >= 4.5:1 everywhere */
+    .lumen-hero {padding: .85rem 1.2rem; border-radius: 14px; margin-bottom: .4rem;
+                 background: linear-gradient(135deg, #4429B0 0%, #6D4AFF 100%); color: #FFFFFF;}
+    .lumen-hero h1 {color: #FFFFFF; margin: 0; padding: 0; font-size: 1.6rem; line-height: 1.25;}
+    .lumen-hero p {margin: .2rem 0 0 0; font-size: .95rem;}
+    @media (max-width: 640px) { .lumen-hero h1 {font-size: 1.25rem;} .lumen-hero p {font-size: .85rem;} }
+    /* visible keyboard focus on every control */
+    button:focus-visible, [role='radio']:focus-visible, [role='tab']:focus-visible, input:focus-visible,
+    [data-baseweb='select']:focus-within, a:focus-visible {outline: 3px solid #4429B0 !important; outline-offset: 2px;}
+    .lumen-step {color: #4E4866; font-size: .9rem; margin: -.4rem 0 .6rem 0;}
     [data-testid='stMetric'] {background: #FFFFFF; border: 1px solid #E2DEEE; border-radius: 12px;
                               padding: .6rem .8rem;}
     [data-testid='stMetricValue'] {color: #4429B0;}
@@ -54,7 +64,14 @@ def load_engine() -> FaceEngine:
     return FaceEngine(db=FaceDB(ROOT / "demo_faces.npz"))
 
 
+@st.cache_resource
+def load_log() -> SafeCsvLog:
+    """One shared CSV log for all sessions; falls back to temp / memory, never raises."""
+    return SafeCsvLog(LOG_PATH)
+
+
 engine = load_engine()
+LOG = load_log()
 ss = st.session_state
 ss.setdefault("db", FaceDB(Path(tempfile.gettempdir()) / "face_demo_session.npz"))
 ss.setdefault("gallery", {})          # name -> list of aligned 112x112 crops
@@ -71,8 +88,9 @@ if not ON_SERVER and "private_loaded" not in ss:     # your own enrolled faces (
 CAL = None if ON_SERVER else load_calibration()
 
 
-def decode(file) -> np.ndarray:
-    return cv2.imdecode(np.frombuffer(file.getvalue(), np.uint8), cv2.IMREAD_COLOR)
+def decode(file) -> np.ndarray | None:
+    """Uploaded photo -> BGR, scaled to <= 1600 px on arrival (memory-safe for phone photos)."""
+    return load_image_bytes(file.getvalue())
 
 
 def enroll(name: str, img: np.ndarray) -> bool:
@@ -96,9 +114,7 @@ def run_recognition(img: np.ndarray, source: str, frame: int = 0, ts: str | None
                            similarity=r.similarity, det_score=round(r.det_score, 4),
                            x=x, y=y, w=w, h=h, latency_ms=round(total, 1)))
     if res:
-        logger = CsvLogger(LOG_PATH)
-        logger.log(source, res, frame=frame, timestamp=ts)
-        logger.close()
+        LOG.log(source, res, frame=frame, timestamp=ts)
     return res, tim
 
 
@@ -144,31 +160,29 @@ def show_result(img, res, tim, caption):
 
 
 # -------------------------------------------------------------- sidebar ----
+def _load_samples():
+    for d in sorted(TRAIN.iterdir()):
+        if d.name in ss.db.people():           # already loaded
+            continue
+        for p in sorted(d.iterdir()):
+            enroll(d.name, cv2.imread(str(p)))
+
+
+def _clear_db():
+    ss.db.names, ss.db.feats = [], np.zeros((0, 128), np.float32)
+    ss.gallery = {}
+    ss.pop("enroll_report", None)
+
+
 with st.sidebar:
-    st.header("Settings")
-    det_t = st.slider("Detection confidence", 0.3, 0.99, 0.80, 0.01,
-                      help="YuNet score threshold: lower finds smaller / blurrier faces, more false positives")
-    match_t = st.slider("Match threshold (cosine)", 0.20, 0.80, float(CAL["threshold"]) if CAL else 0.363, 0.005,
-                        help="SFace authors recommend 0.363. Higher = stricter, more 'Unknown'. "
-                             "Calibrated from your own photos when tools/enroll_me.py has been run")
-    if CAL:
-        st.caption(f"Calibrated for {CAL['person']}: own photos ≥ {CAL['genuine_min']}, "
-                   f"other faces ≤ {CAL['impostor_max']} → {CAL['threshold']}")
-    engine.set_thresholds(det_t, match_t)
-    st.divider()
     st.subheader("Face database")
     people = ss.db.people()
     st.write(f"**{len(people)}** people · **{len(ss.db.names)}** embeddings")
     if people:
         st.caption(", ".join(f"{k} ({v})" for k, v in people.items()))
-    b1, b2 = st.columns(2)
-    if b1.button("Load samples", width="stretch", help="Enroll 5 people from sample_data/train"):
-        with st.spinner("Enrolling…"):
-            for d in sorted(TRAIN.iterdir()):
-                if d.name in ss.db.people():           # already loaded
-                    continue
-                for p in sorted(d.iterdir()):
-                    enroll(d.name, cv2.imread(str(p)))
+    if st.button("Load 5 sample people", width="stretch", help="Enroll 5 people from sample_data/train"):
+        with st.spinner("Enrolling sample people…"):
+            _load_samples()
         st.rerun()
     if not ON_SERVER:
         if ss.get("private_loaded"):
@@ -181,10 +195,23 @@ with st.sidebar:
                     save_private(ss.db, list(rep_))
                 st.toast(", ".join(f"{n}: {a}/{b} photos" for n, (a, b) in rep_.items()))
                 ss.private_loaded = sorted(rep_)
-    if b2.button("Clear", width="stretch"):
-        ss.db.names, ss.db.feats = [], np.zeros((0, 128), np.float32)
-        ss.gallery = {}
-        st.rerun()
+    with st.popover("Clear database…", width="stretch", disabled=not ss.db.names):
+        st.write("Remove every enrolled face from this session? Faces saved on this computer stay saved.")
+        if st.button("Yes, clear", type="primary", width="stretch"):
+            _clear_db()
+            st.rerun()
+    st.divider()
+    with st.expander("Detection & matching settings"):
+        det_t = st.slider("Detection confidence", 0.3, 0.99, 0.80, 0.01,
+                          help="YuNet score threshold: lower finds smaller / blurrier faces, more false positives. "
+                               "When nothing passes it, a fallback chain (low light, tilt, small faces) still runs")
+        match_t = st.slider("Match threshold (cosine)", 0.20, 0.80, float(CAL["threshold"]) if CAL else 0.363, 0.001,
+                            help="SFace authors recommend 0.363. Higher = stricter, more 'Unknown'. "
+                                 "Calibrated from your own photos when tools/enroll_me.py has been run")
+        if CAL:
+            st.caption(f"Calibrated for {CAL['person']}: own photos ≥ {CAL['genuine_min']}, "
+                       f"other faces ≤ {CAL['impostor_max']} → {CAL['threshold']}")
+    engine.set_thresholds(det_t, match_t)
     st.divider()
     if ss.perf:
         perf = pd.DataFrame(ss.perf)
@@ -194,39 +221,87 @@ with st.sidebar:
     st.caption("Pipeline: YuNet detector → 5-point alignment → SFace 128-d embedding → "
                "cosine similarity vs enrolled faces. Pure OpenCV 4.12 on CPU, no cloud.")
 
-st.markdown("<div class='lumen-hero'><h1>Multi-face detection &amp; recognition</h1>"
-            "<p>OpenCV YuNet + SFace · local face database · every face written to a CSV log</p></div>",
+st.markdown("<div class='lumen-hero'><h1>Face detection &amp; recognition</h1>"
+            "<p>Enroll a face, then recognise it in photos, video or a live camera. Runs on CPU with OpenCV.</p></div>",
             unsafe_allow_html=True)
 
-VIEWS = ["① Enroll", "② Photos", "③ Video", "④ Live camera", "⑤ CSV log", "⑥ Performance"]
-view = st.radio("View", VIEWS, horizontal=True, key="view", label_visibility="collapsed")
-st.divider()
+VIEWS = ["Enroll", "Photos", "Video", "Live camera", "CSV log", "Performance"]
+if ss.get("view") not in VIEWS:
+    ss.view = VIEWS[0]
+view = st.radio("Section", VIEWS, horizontal=True, key="view", label_visibility="collapsed")
+if not ss.db.names and view != VIEWS[0]:
+    st.info("Nobody is enrolled yet, so every face will be Unknown. Add yourself in **Enroll**, "
+            "or use **Load 5 sample people** in the sidebar.")
 
 # --------------------------------------------------------------- enroll ----
+def _render_report(rep):
+    ok = sum(r["ok"] for r in rep["rows"])
+    n = len(rep["rows"])
+    if ok == n:
+        st.success(f"Enrolled {ok} of {n} photo(s) for {rep['name']}.")
+    elif ok:
+        st.warning(f"Enrolled {ok} of {n} photo(s) for {rep['name']}. The others were skipped:")
+    else:
+        st.error(f"No photo could be enrolled for {rep['name']}.")
+    for r in rep["rows"]:
+        if not r["ok"]:
+            st.markdown(f"- **{r['file']}**: {r['message']}")
+    if rep.get("saved"):
+        st.caption("Saved on this computer (private_faces/, never uploaded).")
+
+
 if view == VIEWS[0]:
     c1, c2 = st.columns([1, 2])
     with c1:
         st.subheader("Add a person")
-        name = st.text_input("Name", placeholder="e.g. your name")
-        files = st.file_uploader("Photos of that person (1–5)", type=["jpg", "jpeg", "png", "webp"],
-                                 accept_multiple_files=True, key="enroll_up")
-        keep = (not ON_SERVER) and st.checkbox(
-            "Keep on this computer", value=True,
-            help="Saves the face embeddings (not the photos) to private_faces/private_db.npz, which is gitignored "
-                 "and never deployed, so you are recognised next time the app starts.")
-        if st.button("Enroll", type="primary", disabled=not (name and files)):
-            ok = sum(enroll(name.strip(), decode(f)) for f in files)
-            (st.success if ok else st.error)(f"Enrolled {ok}/{len(files)} photo(s) for {name}")
-            if ok and keep:
-                save_private(ss.db, [name.strip()])
-                st.caption("Saved to private_faces/ on this computer.")
-            if ok < len(files):
-                st.caption("Photos with no detectable face were skipped.")
-        st.caption("Tip: use **Load samples** in the sidebar for 5 ready-made people.")
+        st.markdown("<p class='lumen-step'>Type a name, add 1 to %d clear photos of that person, then press Enroll.</p>"
+                    % MAX_ENROLL_PHOTOS, unsafe_allow_html=True)
+        with st.form("enroll_form", clear_on_submit=True, border=False):
+            name = st.text_input("Name", placeholder="e.g. your name", max_chars=40)
+            files = st.file_uploader(f"Photos (JPG, PNG or WEBP, up to {MAX_ENROLL_PHOTOS})",
+                                     type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True,
+                                     key="enroll_up",
+                                     help="Front-facing, well lit, one person per photo works best. "
+                                          "Large phone photos are fine: they are scaled down on arrival.")
+            keep = (not ON_SERVER) and st.checkbox(
+                "Keep on this computer", value=True,
+                help="Saves the face embeddings (not the photos) to private_faces/private_db.npz, which is gitignored "
+                     "and never deployed, so you are recognised next time the app starts.")
+            submitted = st.form_submit_button("Enroll", type="primary", width="stretch")
+        if submitted:
+            nm = (name or "").strip()
+            if not nm:
+                st.error("Type a name first.")
+            elif not files:
+                st.error("Add at least one photo. If you had added photos and the app reconnected, "
+                         "the upload was lost: please add the photos again.")
+            else:
+                photos = [(f.name, f.getvalue()) for f in files]
+                with st.status(f"Enrolling {len(photos)} photo(s) for {nm}…", expanded=True) as box:
+                    bar = st.progress(0.0)
+
+                    def _progress(i, n, row):
+                        bar.progress(i / n, text=f"Photo {i} of {n}: {row['message']}")
+                        if row["ok"]:
+                            ss.gallery.setdefault(nm, []).append(engine.last_enrolled_crop)
+                    rows = enroll_photos(engine, nm, photos, _progress)
+                    ok = sum(r["ok"] for r in rows)
+                    box.update(label=f"Enrolled {ok} of {len(rows)} photo(s) for {nm}",
+                               state="complete" if ok else "error", expanded=False)
+                saved = False
+                if ok and keep:
+                    save_private(ss.db, [nm])
+                    saved = True
+                ss.enroll_report = {"name": nm, "rows": rows, "saved": saved}
+                st.rerun()                     # refresh the sidebar count and the gallery
+        if ss.get("enroll_report"):
+            _render_report(ss.enroll_report)
     with c2:
-        st.subheader("Enrolled faces (aligned crops the model sees)")
+        st.subheader("Enrolled faces")
+        st.caption("The aligned 112×112 crops the recognizer actually sees.")
         if not ss.gallery:
-            st.info("Database is empty.")
+            st.info("No faces enrolled yet. Add a person with the form, or press **Load 5 sample people** "
+                    "in the sidebar to try the app with 5 ready-made people.")
         for person, crops in ss.gallery.items():
             st.image([cv2.cvtColor(c, cv2.COLOR_BGR2RGB) for c in crops], width=80,
                      caption=[person] * len(crops))
@@ -258,12 +333,16 @@ if view == VIEWS[0]:
 
 # --------------------------------------------------------------- photos ----
 if view == VIEWS[1]:
-    if not ss.db.names:
-        st.warning("Database is empty, so every face will be 'Unknown'. Click **Load samples** in the sidebar.")
     src = st.radio("Source", ["Sample test photos", "Upload"], horizontal=True)
     if src == "Upload":
         ups = st.file_uploader("Photos", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True)
-        items = [(u.name, decode(u)) for u in ups or []]
+        items = []
+        for u in ups or []:
+            img = decode(u)
+            if img is None:
+                st.error(f"{u.name} could not be read as an image.")
+            else:
+                items.append((u.name, img))
     else:
         picks = st.multiselect("Photos", sorted(p.name for p in TEST.iterdir()),
                                default=["obama_and_biden.jpg", "kit_with_rose.jpg"])
@@ -379,8 +458,10 @@ if view == VIEWS[4]:
         st.download_button("Download CSV", log.to_csv(index=False).encode(), "faces_log.csv", "text/csv")
     else:
         st.info("Nothing logged yet.")
-    st.caption(f"Every face is also appended to `{LOG_PATH.relative_to(ROOT)}` on disk "
-               f"(columns: {', '.join(CSV_FIELDS)}).")
+    st.caption(f"Every face is also appended to {LOG.where} "
+               f"(columns: {', '.join(CSV_FIELDS)})."
+               + (" On the hosted app that disk is temporary and is cleared on restart: download the CSV "
+                  "to keep it." if ON_SERVER else ""))
 
 # ---------------------------------------------------------- performance ----
 if view == VIEWS[5]:

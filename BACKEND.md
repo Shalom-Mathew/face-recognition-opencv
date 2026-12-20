@@ -40,3 +40,18 @@ created in another folder; use `python -m streamlit`.
 
 ## Static replay site
 `docs/index.html` replays a recorded run of the engine with no server (works from GitHub Pages or by opening the file). Regenerate its data and images with `venv\Scripts\python.exe tools\record_demo.py`.
+
+## Third-party models and credits
+| Model | Source | Licence | Published accuracy |
+|---|---|---|---|
+| YuNet face detector (`face_detection_yunet_2023mar.onnx`, 0.2 MB) | https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet | MIT (Copyright (c) 2020 Shiqi Yu) | WIDER Face val AP 0.834 / 0.824 / 0.708 (easy / medium / hard) |
+| SFace face recognizer (`face_recognition_sface_2021dec.onnx`, 37 MB) | https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface | Apache-2.0 | 0.994 in the OpenCV Zoo evaluation |
+
+Both run through OpenCV's own `cv2.FaceDetectorYN` / `cv2.FaceRecognizerSF` (OpenCV 4.12 here) on CPU: no torch, no dlib.
+They are downloaded on first use into the gitignored `models/` folder by `face_engine.ensure_models()`.
+
+## Hosting notes
+- Uploads are shrunk to 1600 px on arrival (`load_image_bytes`); the upload limit is 15 MB per file.
+- The CSV log (`SafeCsvLog`) creates `logs/` itself, falls back to the temp folder and then to memory: logging can never break the page.
+- Free hosting (Render: 512 MB RAM, ~0.1 shared CPU, disk wiped on restart): the app idles at ~225 MB and used up to ~384 MB with uploads.
+  On the server OpenCV uses 1 thread and the browser camera sends 4 frames/s. Enrollments and logs on a free instance are lost on every restart or sleep, so download the CSV to keep it.

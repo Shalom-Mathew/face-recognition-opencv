@@ -9,10 +9,10 @@ textColor = "#1F1B2E"
 linkColor = "#5535E0"
 borderColor = "#E2DEEE"
 font = "sans-serif"
-headingFontWeights = [750, 650, 600]
+headingFontWeights = [700, 600, 600]
 baseRadius = "12px"
 showWidgetBorder = true
-blueColor = "#6D4AFF"
+blueColor = "#4F2FD6"          # info boxes: darker violet text, 4.5:1+ on its tint
 violetColor = "#6D4AFF"
 greenColor = "#2E9E7A"
 redColor = "#E4572E"
@@ -27,3 +27,9 @@ secondaryBackgroundColor = "#F4F1FF"
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[server]
+maxUploadSize = 15                # MB per file; photos are scaled to 1600 px on arrival anyway

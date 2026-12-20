@@ -20,12 +20,12 @@ def btn(at, label):
 def test_app_flow():
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=300).run()
     assert not at.exception, at.exception
-    btn(at, "Load samples").click().run()
+    btn(at, "Load 5 sample people").click().run()
     assert not at.exception, at.exception
     assert any("5** people" in m.value or "5 people" in m.value for m in at.sidebar.markdown), \
         [m.value for m in at.sidebar.markdown]
 
-    at.radio(key="view").set_value("② Photos").run()
+    at.radio(key="view").set_value("Photos").run()
     btn(at, "Run recognition").click().run()
     assert not at.exception, at.exception
     ok = [s.value for s in at.success]
@@ -36,7 +36,7 @@ def test_app_flow():
             names |= set(df.value["name"])
     assert {"obama", "biden", "kit_harington", "rose_leslie", "Unknown"} <= names, names
 
-    at.radio(key="view").set_value("③ Video").run()
+    at.radio(key="view").set_value("Video").run()
     btn(at, "Process video").click().run()
     assert not at.exception, at.exception
     metrics = {m.label: m.value for m in at.metric}
@@ -44,13 +44,13 @@ def test_app_flow():
     summ = [df.value for df in at.dataframe if "first_seen_s" in df.value.columns][0]
     assert set(summ.index) >= {"obama", "biden", "kit_harington", "rose_leslie", "alex_lacamoire"}, summ
 
-    at.radio(key="view").set_value("⑥ Performance").run()
+    at.radio(key="view").set_value("Performance").run()
     btn(at, "Run benchmark").click().run()
     assert not at.exception, at.exception
     bench = [df.value for df in at.dataframe if "max side px" in df.value.columns][0]
     assert len(bench) == 5 and (bench["recognized"] >= 2).all(), bench
     print(bench.round(1).to_string(index=False))
-    at.radio(key="view").set_value("⑤ CSV log").run()
+    at.radio(key="view").set_value("CSV log").run()
     log_metrics = {m.label: m.value for m in at.metric}
     print("CSV log metrics:", {k: log_metrics[k] for k in ("Faces logged", "Recognized", "Unknown")})
 
