@@ -105,9 +105,9 @@ def test_browser_frames_in_app():
         assert not at.exception, at.exception
         assert at.session_state["fcam_ack"] == seq
     names = sorted(r.name for r in at.session_state["fcam_shown"])
-    assert names == [UNKNOWN, "biden", "obama"], names
+    assert names == [UNKNOWN, "person_2", "person_4"], names   # live screen: biden, obama as person_N
     m = {x.label: x.value for x in at.metric}
-    assert m["Faces now"] == "3" and m["Unknown now"] == "1" and m["Recognised now"] == "biden, obama", m
+    assert m["Faces now"] == "3" and m["Unknown now"] == "1" and m["Recognised now"] == "person_2, person_4", m
     print("browser in app:", m)
 
 
@@ -148,9 +148,26 @@ def test_local_camera():
     cap.release()
 
 
+def test_live_screen_uses_person_labels_for_samples():
+    from face_live import sample_aliases
+    aliases = sample_aliases(TRAIN)
+    assert sorted(aliases.values()) == [f"person_{i}" for i in range(1, 6)], aliases
+    eng = engine_with([d.name for d in TRAIN.iterdir()])
+    rec = LiveRecognizer(eng, window=3, aliases=aliases)
+    img = cv2.imread(str(TEST / "obama_and_biden.jpg"))
+    for i in range(4):
+        _, shown, _ = rec.process(np.roll(img, 4 * i, axis=1))
+    names = {r.name for r in shown}
+    assert {aliases["obama"], aliases["biden"]} <= names, names
+    assert not names & set(aliases), names                       # no sample name on the live screen
+    assert all(row["name"] in set(aliases.values()) | {UNKNOWN} for row in rec.sightings())
+    # the photo demo path (engine.recognize) keeps the original sample names
+    assert "obama" in {r.name for r in eng.recognize(img)}
+
+
 if __name__ == "__main__":
     for t in (test_voting_blocks_single_lucky_frame, test_live_tracks_and_names, test_strangers_stay_unknown,
               test_enroll_me_calibration, test_browser_frames_in_app, test_no_camera_fallback_and_replay,
-              test_local_camera):
+              test_local_camera, test_live_screen_uses_person_labels_for_samples):
         t()
         print("PASS", t.__name__)

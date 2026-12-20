@@ -56,8 +56,10 @@ class Track:
 
 
 class LiveRecognizer:
-    def __init__(self, engine: FaceEngine, window: int = 5, iou: float = 0.3, max_missed: int = 8):
+    def __init__(self, engine: FaceEngine, window: int = 5, iou: float = 0.3, max_missed: int = 8,
+                 aliases: dict | None = None):
         self.engine, self.window, self.iou, self.max_missed = engine, window, iou, max_missed
+        self.aliases = dict(aliases or {})    # enrolled name -> label shown on the live screen
         self.tracks: list[Track] = []
         self.done: list[Track] = []
         self._next = 1
@@ -97,7 +99,8 @@ class LiveRecognizer:
             if person is not None:
                 t.best[person] = max(t.best.get(person, -1.0), r.similarity)
             t.label, sim = self._vote(t)
-            shown.append(FaceResult(r.box, r.det_score, t.label, round(sim, 4), r.candidates, r.crop))
+            shown.append(FaceResult(r.box, r.det_score, self._alias(t.label), round(sim, 4),
+                                    [(self._alias(n), c) for n, c in (r.candidates or [])], r.crop))
         for t in free:                                    # faces not seen in this frame
             t.missed += 1
         for t in [t for t in self.tracks if t.missed > self.max_missed]:
@@ -108,19 +111,29 @@ class LiveRecognizer:
         self.timings.append(tim)
         return annotate(frame, shown), shown, tim
 
+    def _alias(self, name: str) -> str:
+        return self.aliases.get(name, name)
+
     def sightings(self) -> list[dict]:
         """One row per tracked face: who, when, for how long, how confident."""
         rows = []
         for t in self.done + self.tracks:
-            name = t.label
+            name = self._alias(t.label)
             rows.append({"track": t.tid, "name": name, "first_seen": t.first_seen.strftime("%H:%M:%S"),
                          "last_seen": t.last_seen.strftime("%H:%M:%S"), "frames": t.frames,
                          "best_similarity": round(max(t.best.values()), 3) if t.best else None,
-                         "closest_enrolled": max(t.best, key=t.best.get) if t.best else None})
+                         "closest_enrolled": self._alias(max(t.best, key=t.best.get)) if t.best else None})
         return rows
 
 
 # ------------------------------------------------------ private enrollment ----
+def sample_aliases(train_dir: Path) -> dict[str, str]:
+    """Live-screen labels for the sample people: sample_data/train/<name> -> person_1..person_N
+    (sorted by folder name). Only the live camera view uses them; the photo demo keeps the names."""
+    names = sorted(d.name for d in Path(train_dir).iterdir() if d.is_dir()) if Path(train_dir).is_dir() else []
+    return {n: f"person_{i}" for i, n in enumerate(names, 1)}
+
+
 def display_name(person_dir: Path) -> str:
     """Name shown on screen for private_faces/<folder>: the first line of name.txt in that
     folder if present (e.g. folder "owner" + name.txt with your name), else the folder name."""

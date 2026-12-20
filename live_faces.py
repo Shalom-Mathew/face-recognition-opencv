@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -19,7 +20,7 @@ import streamlit as st
 
 from browser_camera import browser_camera, decode_frame, encode_frame
 from face_engine import UNKNOWN
-from face_live import LiveRecognizer, camera_frames, list_cameras
+from face_live import LiveRecognizer, camera_frames, list_cameras, sample_aliases
 
 ss = st.session_state
 ON_SERVER = bool(os.environ.get("RENDER"))      # Render sets RENDER=true; its servers have no camera
@@ -71,11 +72,15 @@ def _summary(rec: LiveRecognizer, label: str):
                        "text/csv")
     st.caption("A name is shown only when most of the last frames of that face matched the person above the "
                "threshold; otherwise the face stays Unknown. closest_enrolled / best_similarity show how close an "
-               "Unknown face came to anyone enrolled.")
+               "Unknown face came to anyone enrolled. On this live screen the five sample people are shown as "
+               "person_1 to person_5; the photo demo keeps their names.")
+
+
+_ALIASES = sample_aliases(Path(__file__).resolve().parent / "sample_data" / "train")
 
 
 def _new_recognizer(engine, window: int) -> LiveRecognizer:
-    return LiveRecognizer(engine, window=window)
+    return LiveRecognizer(engine, window=window, aliases=_ALIASES)
 
 
 # ------------------------------------------------------- camera / replay loop ----
