@@ -128,15 +128,34 @@ class FaceDB:
         i = int(np.argmax(sims))
         return self.names[i], float(sims[i])
 
+    def _person_index(self):
+        """(people, template -> person id), cached until the database changes."""
+        key = (len(self.names), id(self.feats), float(self.feats.sum()) if len(self.names) else 0.0)
+        if getattr(self, "_pidx_key", None) != key:
+            people = list(dict.fromkeys(self.names))
+            pos = {n: i for i, n in enumerate(people)}
+            self._pidx = (people, np.array([pos[n] for n in self.names], np.intp))
+            self._pidx_key = key
+        return self._pidx
+
+    def best_per_person(self, feats: np.ndarray) -> tuple[list[str], np.ndarray]:
+        """Vectorised: one matrix product for all query faces x all templates, then the best
+        template per person. feats: (n, 128) -> (people, (n, people) similarities)."""
+        people, pid = self._person_index()
+        q = np.asarray(feats, np.float32).reshape(-1, 128)
+        q = q / (np.linalg.norm(q, axis=1, keepdims=True) + 1e-12)
+        sims = q @ self.feats.T                                     # (n, templates)
+        out = np.full((len(q), len(people)), -1.0, np.float32)
+        np.maximum.at(out.T, pid, sims.T)                           # max over each person's templates
+        return people, out
+
     def rank(self, feat: np.ndarray, k: int = 3) -> list[tuple[str, float]]:
         """Best similarity per person, top-k, best first."""
         if not self.names:
             return []
-        sims = self.feats @ _l2norm(feat).reshape(-1)
-        best: dict[str, float] = {}
-        for n, s in zip(self.names, sims):
-            best[n] = max(best.get(n, -1.0), float(s))
-        return sorted(((n, round(s, 4)) for n, s in best.items()), key=lambda t: -t[1])[:k]
+        people, sims = self.best_per_person(feat)
+        order = np.argsort(-sims[0], kind="stable")[:k]
+        return [(people[i], round(float(sims[0][i]), 4)) for i in order]
 
 
 def _iou_xywh(a, b) -> float:
@@ -357,17 +376,52 @@ class FaceEngine:
         return True
 
     def recognize(self, img: np.ndarray) -> list[FaceResult]:
-        results = []
         embedded = self.embed_faces(img)
         t0 = time.perf_counter()
-        for f, scale, feat, crop in embedded:
-            x, y, w, h = (f[:4] / scale).round().astype(int).tolist()
-            person, sim = self.db.match(feat)
-            name = person if person is not None and sim >= self.match_threshold else UNKNOWN
-            results.append(FaceResult((x, y, w, h), float(f[14]), name, round(sim, 4),
-                                      self.db.rank(feat), crop))
+        results = self._match_all([(f, s, c) for f, s, _, c in embedded], [e[2] for e in embedded])
         self.last_timings["match_ms"] = (time.perf_counter() - t0) * 1e3
         return results
+
+    def _match_all(self, faces, feats) -> list[FaceResult]:
+        """faces: [(row, scale, crop)], feats: their embeddings. One matrix product for all."""
+        if not faces:
+            return []
+        if self.db.names:
+            people, sims = self.db.best_per_person(np.vstack(feats))
+        results = []
+        for i, (f, scale, crop) in enumerate(faces):
+            x, y, w, h = (f[:4] / scale).round().astype(int).tolist()
+            if self.db.names:
+                order = np.argsort(-sims[i], kind="stable")[:3]
+                cands = [(people[j], round(float(sims[i][j]), 4)) for j in order]
+                person, sim = cands[0][0], float(sims[i][order[0]])
+            else:
+                cands, person, sim = [], None, 0.0
+            name = person if person is not None and sim >= self.match_threshold else UNKNOWN
+            results.append(FaceResult((x, y, w, h), float(f[14]), name, round(sim, 4), cands, crop))
+        return results
+
+    # ---- live: detect every frame, embed only the faces that need it -------
+    def detect(self, img: np.ndarray):
+        """Detection only. Returns (small, faces, scale, boxes in input pixels)."""
+        t0 = time.perf_counter()
+        small, faces, scale = self._detect(img)
+        self.last_timings = {"detect_ms": (time.perf_counter() - t0) * 1e3, "embed_ms": 0.0, "match_ms": 0.0,
+                             "faces": len(faces), "detector": getattr(self, "last_detector", "yunet")}
+        boxes = [tuple((f[:4] / scale).round().astype(int).tolist()) for f in faces]
+        return small, faces, scale, boxes
+
+    def describe(self, small: np.ndarray, faces, scale: float, which) -> dict[int, FaceResult]:
+        """Embed + match only faces[i] for i in which. Returns {i: FaceResult}."""
+        t0 = time.perf_counter()
+        sel = list(which)
+        crops = [self.recognizer.alignCrop(small, faces[i]) for i in sel]
+        feats = [_l2norm(self.recognizer.feature(c)) for c in crops]
+        t1 = time.perf_counter()
+        res = self._match_all([(faces[i], scale, c) for i, c in zip(sel, crops)], feats)
+        self.last_timings["embed_ms"] += (t1 - t0) * 1e3
+        self.last_timings["match_ms"] += (time.perf_counter() - t1) * 1e3
+        return dict(zip(sel, res))
 
 
 def _dashed_rect(img, p1, p2, color, thick, dash=12):

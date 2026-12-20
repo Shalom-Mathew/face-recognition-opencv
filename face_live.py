@@ -37,6 +37,18 @@ CALIBRATION = PRIVATE_DIR / "calibration.json"
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
+def _thumb(gray: np.ndarray, box) -> np.ndarray:
+    """Tiny normalised patch of a face box: a cheap 'is this still the same face?' check."""
+    x, y, w, h = box
+    H, W = gray.shape[:2]
+    patch = gray[max(0, y):min(H, y + h), max(0, x):min(W, x + w)]
+    if patch.size == 0:
+        return np.zeros(256, np.float32)
+    v = cv2.resize(patch, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32).reshape(-1)
+    v -= v.mean()
+    return v / (np.linalg.norm(v) + 1e-6)
+
+
 def _iou(a, b) -> float:
     ax, ay, aw, ah = a
     bx, by, bw, bh = b
@@ -56,12 +68,21 @@ class Track:
     best: dict = field(default_factory=dict)     # name -> best similarity seen
     missed: int = 0
     label: str = UNKNOWN
+    sim: float = 0.0
+    since_embed: int = 0              # frames since this face was last embedded
+    last: FaceResult | None = None    # last recognition result (crop, candidates) between embeddings
+    thumb: np.ndarray | None = None   # 16x16 normalised gray patch at the last embedding
 
 
 class LiveRecognizer:
     def __init__(self, engine: FaceEngine, window: int = 5, iou: float = 0.3, max_missed: int = 8,
-                 aliases: dict | None = None):
+                 aliases: dict | None = None, recog_every: int = 3, jump_iou: float = 0.5):
+        """recog_every: embed + match a tracked face only every N frames (new faces and faces
+        that jump, IoU < jump_iou with their previous box, are always embedded); detection
+        still runs on every frame, so boxes follow the face smoothly. 1 = every frame."""
         self.engine, self.window, self.iou, self.max_missed = engine, window, iou, max_missed
+        self.recog_every, self.jump_iou = max(1, recog_every), jump_iou
+        self.embedded = 0                     # faces embedded (SFace runs) so far
         self.aliases = dict(aliases or {})    # enrolled name -> label shown on the live screen
         self.tracks: list[Track] = []
         self.done: list[Track] = []
@@ -85,28 +106,46 @@ class LiveRecognizer:
         now = now or datetime.now()
         t0 = time.perf_counter()
         self.engine.heavy_rescue = self.empty_streak % 3 == 0
-        raw: list[FaceResult] = self.engine.recognize(frame)
-        self.empty_streak = 0 if raw else self.empty_streak + 1
-        tim = dict(self.engine.last_timings)
+        small, faces, scale, boxes = self.engine.detect(frame)
+        self.empty_streak = 0 if boxes else self.empty_streak + 1
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        thumbs = [_thumb(gray, b) for b in boxes]
         free = list(self.tracks)
-        shown: list[FaceResult] = []
-        for r in sorted(raw, key=lambda r: -r.box[2] * r.box[3]):
-            best = max(free, key=lambda t: _iou(t.box, r.box), default=None)
-            if best is not None and _iou(best.box, r.box) >= self.iou:
+        assigned: list[tuple[int, Track, bool]] = []          # (face index, track, needs embedding)
+        for i in sorted(range(len(boxes)), key=lambda i: -boxes[i][2] * boxes[i][3]):
+            b = boxes[i]
+            best = max(free, key=lambda t: _iou(t.box, b), default=None)
+            if best is not None and _iou(best.box, b) >= self.iou:
                 t = best
                 free.remove(t)
+                need = (t.last is None or t.since_embed + 1 >= self.recog_every
+                        or _iou(t.box, b) < self.jump_iou                 # jumped
+                        or float(thumbs[i] @ t.thumb) < 0.8)              # looks different: re-check
             else:
-                t = Track(self._next, r.box, deque(maxlen=self.window), now, now)
+                t = Track(self._next, b, deque(maxlen=self.window), now, now)
                 self._next += 1
                 self.tracks.append(t)
-            person = r.candidates[0][0] if r.candidates else None
-            t.box, t.last_seen, t.missed = r.box, now, 0
+                need = True
+            assigned.append((i, t, need))
+        fresh = self.engine.describe(small, faces, scale, [i for i, _, need in assigned if need])
+        self.embedded += len(fresh)
+        tim = dict(self.engine.last_timings)
+        shown: list[FaceResult] = []
+        for i, t, need in assigned:
+            t.box, t.last_seen, t.missed = boxes[i], now, 0
             t.frames += 1
-            t.votes.append((r.name, r.similarity))
-            if person is not None:
-                t.best[person] = max(t.best.get(person, -1.0), r.similarity)
-            t.label, sim = self._vote(t)
-            shown.append(FaceResult(r.box, r.det_score, self._alias(t.label), round(sim, 4),
+            if need:
+                r = fresh[i]
+                t.last, t.since_embed, t.thumb = r, 0, thumbs[i]
+                t.votes.append((r.name, r.similarity))
+                person = r.candidates[0][0] if r.candidates else None
+                if person is not None:
+                    t.best[person] = max(t.best.get(person, -1.0), r.similarity)
+                t.label, t.sim = self._vote(t)
+            else:
+                t.since_embed += 1
+            r = t.last
+            shown.append(FaceResult(boxes[i], float(faces[i][14]), self._alias(t.label), round(t.sim, 4),
                                     [(self._alias(n), c) for n, c in (r.candidates or [])], r.crop))
         for t in free:                                    # faces not seen in this frame
             t.missed += 1
