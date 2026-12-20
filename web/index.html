@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face recognition in your browser</title>
+<meta name="description" content="Live face detection and recognition that runs entirely on your device: YuNet + SFace with ONNX Runtime Web. Photos and enrolled faces never leave the browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%227%22 fill=%22%236D4AFF%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the app</a>
+<header class="hero">
+  <h1>Face recognition in your browser</h1>
+  <p>Enroll a face, then recognise it live on your camera. Everything runs on this device: no photo or face data is sent anywhere.</p>
+</header>
+
+<main id="main">
+  <p id="loadState" class="state" role="status" aria-live="polite">Loading the face models…</p>
+
+  <section class="grid">
+    <div class="panel" aria-labelledby="liveTitle">
+      <h2 id="liveTitle">Live camera</h2>
+      <div class="stage" id="stage">
+        <video id="video" playsinline muted aria-label="Your camera"></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <div class="placeholder" id="placeholder">Camera is off</div>
+      </div>
+      <div class="statusbar" aria-live="off"><span id="stFaces">faces: –</span><span id="stFps">– fps</span><span id="stMs">– ms</span></div>
+      <p id="hint" class="hint" role="status" aria-live="polite"></p>
+      <div class="row">
+        <button id="camBtn" class="primary" disabled>Start camera</button>
+        <button id="snapEnrollBtn" disabled title="Takes 5 snapshots of the largest face on camera">Enroll from camera</button>
+      </div>
+      <details>
+        <summary>Settings</summary>
+        <label for="thr">Match threshold (cosine): <output id="thrOut">0.363</output></label>
+        <input id="thr" type="range" min="0.20" max="0.80" step="0.001" value="0.363">
+        <p class="small">0.363 is the threshold the SFace authors recommend. Higher means stricter: more faces stay Unknown.</p>
+        <label for="det">Detection confidence: <output id="detOut">0.60</output></label>
+        <input id="det" type="range" min="0.30" max="0.95" step="0.01" value="0.60">
+      </details>
+    </div>
+
+    <div class="panel" aria-labelledby="enrollTitle">
+      <h2 id="enrollTitle">Enroll a person</h2>
+      <p class="small">Type a name and add 1 to 10 clear, front-facing photos. Or press <strong>Enroll from camera</strong> while facing the camera.</p>
+      <form id="enrollForm" novalidate>
+        <label for="name">Name</label>
+        <input id="name" name="name" type="text" maxlength="40" autocomplete="off" placeholder="e.g. your name">
+        <label for="files">Photos (JPG, PNG or WEBP)</label>
+        <input id="files" name="files" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+        <button id="enrollBtn" class="primary" type="submit" disabled>Enroll</button>
+      </form>
+      <div id="enrollMsg" role="status" aria-live="polite"></div>
+
+      <h2>Enrolled people</h2>
+      <ul id="people" class="people"></ul>
+      <p id="peopleEmpty" class="small">Nobody yet. Enrolled faces are stored only in this browser.</p>
+      <button id="clearBtn" disabled>Remove everyone…</button>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p><strong>How it works:</strong> YuNet finds faces and 5 landmarks, each face is aligned to 112×112, SFace turns it into a 128-number embedding, and the closest enrolled person wins if the cosine similarity is above the threshold; otherwise the face is Unknown. A name is shown only when most of the last few checks agree.</p>
+  <p><strong>Credits:</strong> <a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet">YuNet face detector</a> (MIT, © 2020 Shiqi Yu) and <a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface">SFace face recognizer</a> (Apache-2.0, int8 version) from the OpenCV Zoo, run with <a href="https://onnxruntime.ai/">ONNX Runtime Web</a> (MIT).</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js" crossorigin="anonymous"></script>
+<script src="face.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

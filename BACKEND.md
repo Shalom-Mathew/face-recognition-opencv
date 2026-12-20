@@ -55,3 +55,17 @@ They are downloaded on first use into the gitignored `models/` folder by `face_e
 - The CSV log (`SafeCsvLog`) creates `logs/` itself, falls back to the temp folder and then to memory: logging can never break the page.
 - Free hosting (Render: 512 MB RAM, ~0.1 shared CPU, disk wiped on restart): the app idles at ~225 MB and used up to ~384 MB with uploads.
   On the server OpenCV uses 1 thread and the browser camera sends 4 frames/s. Enrollments and logs on a free instance are lost on every restart or sleep, so download the CSV to keep it.
+
+## Browser version (`web/`, for Cloudflare Pages)
+Static page that runs YuNet + SFace on the visitor's device with ONNX Runtime Web (loaded from jsDelivr):
+detection, alignment, tracking/voting (same rules as `face_live.LiveRecognizer`) and matching. Enrolled faces
+(embeddings + a small aligned crop) are kept in the browser's IndexedDB; photos never leave the device and there
+is no server code, so there is no server memory or CPU to run out of.
+```powershell
+venv\Scripts\python.exe tools\fetch_web_models.py      # web/models/ (gitignored): YuNet + SFace fp32 split into 2 parts (<25 MiB each)
+venv\Scripts\python.exe -m http.server 8700 --directory web --bind 127.0.0.1   # open http://127.0.0.1:8700
+```
+SFace fp32 is about 3x faster than the int8 file in WebAssembly (about 70 ms vs 230 ms per face here), so it is
+the default; `?rec=int8` loads the 9.9 MB int8 model instead. `web/_headers` caches the models for a year.
+Deploy (only with the owner's approval): `npx wrangler@4 pages deploy web --project-name <name> --branch main`
+after running the fetch script.
